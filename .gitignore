@@ -1,0 +1,55 @@
+# ---------------------------------------------------------------------------
+# Build outputs & IDE caches (never commit)
+# ---------------------------------------------------------------------------
+/build/
+/Release/
+**/bin/
+**/obj/
+**/Generated Files/
+*.pdb
+*.ilk
+*.obj
+*.tlog
+*.log
+*.tmp
+.vs/
+*.user
+*.suo
+*.aps
+*.VC.db
+*.VC.opendb
+
+# ---------------------------------------------------------------------------
+# Runtime output & local caches
+# ---------------------------------------------------------------------------
+/Result/*
+!/Result/.gitkeep
+
+# ---------------------------------------------------------------------------
+# Large model weights (not stored in Git; see resources/models/README.md)
+# ---------------------------------------------------------------------------
+/resources/models/*
+!/resources/models/README.md
+
+# Local ffmpeg runtime bundle (placed manually or copied during packaging)
+/resources/ffmpeg/
+
+# ---------------------------------------------------------------------------
+# Secrets - signing keys and password notes must NEVER be committed
+# ---------------------------------------------------------------------------
+/certs/*.pfx
+/certs/*.p12
+/certs/*.key
+/certs/*.txt
+**/*.pfx
+**/*.p12
+
+# Local environment / machine-specific configuration
+.env
+.env.*
+*.local
+
+# OS metadata
+Thumbs.db
+Desktop.ini
+.DS_Store

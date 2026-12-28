@@ -1,0 +1,106 @@
+Civar User Guide
+================================
+
+1. Overview
+This tool performs local, offline speech recognition built on llama.cpp + Qwen3-ASR.
+Inference runs on the GPU when available and supports both live microphone recognition
+and audio-file transcription:
+  * NVIDIA cards can use CUDA (CUDA cores) or Vulkan.
+  * AMD / Intel cards use Vulkan.
+  * Without a usable GPU the program falls back to CPU automatically.
+Everything runs locally - no network connection is required.
+
+2. Startup
+The program preloads the recognition model and warms up the inference pipeline in the
+background, so the window appears immediately. The status bar reports
+"Initializing inference backend / Loading recognition model / Warming up inference pipeline"
+in sequence. As soon as the buttons become clickable the program is ready, and later
+recognitions no longer wait for loading (usually well under a second).
+
+3. Requirements
+* Unzip and run: the inference engine and microphone capture are built in - no Python or
+  other runtime needs to be installed.
+* GPU driver: a reasonably recent driver with Vulkan 1.1 or newer. CUDA acceleration only
+  needs an NVIDIA driver (R580 or newer); the CUDA runtime (cuBLAS) ships with this package,
+  so installing the CUDA Toolkit is not required. Without a usable GPU the program uses the
+  CPU, which is noticeably slower.
+* File transcription needs ffmpeg.exe: put it in the ffmpeg\ folder next to the program,
+  or add it to the system PATH.
+
+4. Interface
+* Hold to start - hold the button to recognize speech from the microphone; release to stop.
+* Select audio file - pick a wav / mp3 / flac / ogg / m4a file to transcribe automatically.
+* Copy result - copy the recognized text to the clipboard.
+* Save result - save the recognized text as a txt file under Result\.
+* Clear - empty the text box.
+* Settings - opens the settings menu:
+    - Change microphone: switch between detected audio input devices.
+    - Change model: switch Qwen3-ASR models (*.gguf) found in the models folder; manual
+      browsing is supported.
+    - Change color: switch between Dark / Light / Follow system.
+    - Sensitivity: Low / Standard (default) / High - trade off quiet speech against noise.
+    - Recognition language: Auto (default) or one of 30 languages; once set, the model no
+      longer guesses the language itself.
+    - GPU acceleration: Enable / Disable, plus every GPU on this machine. The same card is
+      listed as "card (CUDA)" and "card (Vulkan)" so you can compare speed; "Auto select"
+      shows which GPU it currently picks, and multi-GPU machines can pin a specific card.
+    - Language: switch the interface between Chinese and English.
+    - Instructions: open this document.
+
+5. Steps
+1. On first start the model is loaded and the pipeline warmed up; the status bar shows each
+   stage and the buttons are disabled until it finishes (usually 1-2 seconds).
+2. Once the status shows "Ready (card) [Vulkan]" or "Ready (card) [CUDA]" you can start.
+   With GPU acceleration disabled, or when no GPU is usable, it shows the CPU model,
+   for example "Ready (Intel(R) Core(TM) i7-10750H) [CPU]" (rare virtual machines that
+   expose no CPU name fall back to "Ready (CPU)").
+3. Microphone: hold "Hold to start", speak, then release - the text appears in the box.
+   The microphone opens only when needed: hovering the button pre-opens it so the first
+   syllable is not clipped, and on release the remaining tail audio is read before the
+   result is produced. Pressing again within 10 seconds reuses the open microphone;
+   after 10 seconds it closes and other programs can use the device again.
+4. File transcription: click "Select audio file"; progress is shown and the transcript is
+   written to the text box.
+5. Results are streamed into the text box; you can copy, save or clear at any time.
+
+6. Noise filtering
+Microphone recognition first checks whether a segment really contains speech
+(Silero VAD plus a confidence re-check), so keyboard clicks, fans and loudspeakers are not
+turned into text. If models\vad\ has no VAD model the program degrades gracefully.
+If you find yourself having to speak very loudly, switch Sensitivity to "High"; in a noisy
+room, or when keyboard/background voices interrupt, switch to "Low".
+All three levels are one step stricter than in earlier versions (thresholds raised), so
+external noise is less likely to trigger recognition.
+
+7. FAQ
+* Nothing recognized: check the input device in Settings -> Change microphone.
+* The microphone indicator never turns off: the device is still held by this program -
+  normally within the 10-second keep-alive after a recognition, or because the pointer is
+  resting on the button (pre-warm). It closes after ~10 seconds of inactivity.
+* First word clipped: hover the button briefly before pressing so the microphone is
+  already open when you start speaking.
+* No result after speaking: too noisy or too far from the microphone; move closer and retry.
+* Recognizing other languages or dialects: the 0.6B and 1.7B models support the same 30
+  languages (Chinese, English, Cantonese, Japanese, Korean, French, German, Spanish,
+  Russian, ...) plus 22 Chinese dialects; auto-detection is the default.
+* Wrong language detected (e.g. English written as homophonic Chinese): pin the actual
+  language in Settings -> Recognition language; it applies to both microphone and file
+  recognition without reloading the model.
+* File transcription fails: put ffmpeg.exe in the ffmpeg\ folder next to the program
+  (or add it to PATH) and restart.
+* Slow model loading: the model is about 1 GB (0.6B) or 2.4 GB (1.7B, decoder plus audio
+  file) and has to be read into VRAM; wait until the status shows "Ready".
+* Model fails to load: follow the on-screen hint - close other GPU-heavy programs or pick
+  "Disable" in Settings -> GPU acceleration when VRAM is short; when the audio file is
+  missing, place mmproj-*.gguf next to the model and keep 0.6B / 1.7B consistent in both
+  file names.
+* Smaller download: choose a low-bit quantized Qwen3-ASR model (e.g. Q4_K_M) in
+  Settings -> Change model.
+* CUDA or Vulkan: NVIDIA cards support both - try each entry in Settings -> GPU acceleration
+  and compare. If no CUDA entry is listed, a single line under that setting explains why
+  (driver too old / architecture not covered / CUDA runtime missing) and Vulkan is used
+  instead. Machines without an NVIDIA card only show Vulkan.
+* Turn GPU acceleration off: Settings -> GPU acceleration -> Disable. On multi-GPU machines
+  you can also pin a specific card (discrete or integrated). The model reloads and the
+  status bar shows the backend actually in use.
+* Theme not applied: choose "Dark" or "Light" manually in Settings -> Change color.

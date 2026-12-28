@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="CivraWinUI.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d">
+
+    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <NavigationView
+            x:Name="Nav"
+            Grid.Row="0"
+            PaneDisplayMode="Auto"
+            IsBackButtonVisible="Collapsed"
+            IsSettingsVisible="False"
+            OpenPaneLength="240"
+            SelectionChanged="Nav_SelectionChanged">
+            <NavigationView.MenuItems>
+                <NavigationViewItem x:Name="NavRecognizeItem" Content="语音识别" Tag="recognize">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE720;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavImeItem" Content="输入法" Tag="ime">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE765;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="NavSettingsItem" Content="设置" Tag="settings">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE713;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <Grid>
+                <!-- ===================== 识别页 ===================== -->
+                <Grid x:Name="RecognizePanel" Padding="20">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBox
+                        x:Name="ResultBox"
+                        Grid.Row="0"
+                        AcceptsReturn="True"
+                        IsReadOnly="True"
+                        IsSpellCheckEnabled="False"
+                        TextWrapping="Wrap"
+                        ScrollViewer.VerticalScrollBarVisibility="Auto"
+                        PlaceholderText="识别结果将显示在这里"
+                        FontSize="16"
+                        MinHeight="240" />
+
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Spacing="8" Margin="0,12,0,0">
+                        <!-- 指针事件在代码里用 AddHandler(handledEventsToo) 订阅，
+                             因为 Button 会先把 PointerPressed 标记为已处理，XAML 挂的处理器收不到 -->
+                        <Button
+                            x:Name="MicButton"
+                            Content="按住开始识别"
+                            MinWidth="140"
+                            Style="{ThemeResource AccentButtonStyle}" />
+                        <Button x:Name="FileButton" Content="选择音频文件" Click="FileButton_Click" />
+                        <Button x:Name="CopyButton" Content="复制结果" Click="CopyButton_Click" />
+                        <Button x:Name="SaveButton" Content="保存结果" Click="SaveButton_Click" />
+                        <Button x:Name="ClearButton" Content="清空" Click="ClearButton_Click" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- ===================== 输入法页 ===================== -->
+                <ScrollViewer x:Name="ImePanel" Visibility="Collapsed">
+                    <StackPanel Padding="20" Spacing="16" MaxWidth="720" HorizontalAlignment="Left">
+                        <TextBlock x:Name="ImeTitle" Text="输入法" Style="{ThemeResource SubtitleTextBlockStyle}" />
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ImeEnableHeader" Text="启用输入法" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ToggleSwitch x:Name="ImeEnableToggle" OnContent="启用" OffContent="禁用" Toggled="ImeEnableToggle_Toggled" />
+                            <TextBlock x:Name="ImeEnableHint" Text="开启后，Civra Pro 在运行时（包括最小化到托盘后台运行时）会监听全局快捷键，用于语音识别并直接输入到当前程序。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ImeHotkeyHeader" Text="语音输入快捷键" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="ImeHotkeyButton" Content="Alt + S" MinWidth="180" Click="ImeHotkeyButton_Click" />
+                                <Button x:Name="ImeHotkeyResetButton" Content="恢复默认" Click="ImeHotkeyResetButton_Click" />
+                            </StackPanel>
+                            <TextBlock x:Name="ImeHotkeyHint" Text="点击快捷键按钮后按下新的组合键（需包含 Ctrl / Alt / Shift / Win 中的至少一个），按 Esc 取消。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                            <TextBlock x:Name="ImeHotkeyStatus" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ImeUsageHeader" Text="使用方法" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock x:Name="ImeUsageHint" Text="1. 按住快捷键并说话进行语音识别，识别内容会实时显示在输入法选择框中。&#x0a;2. 松开快捷键结束录音并等待识别完成。&#x0a;3. 识别完成后按 Enter 或点击选择框中的文字，即可输入到当前光标位置；按 Esc 取消。&#x0a;本功能仅作为当前输入的侧载扩展，不会注册到 Windows 输入法列表。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ===================== 设置页 ===================== -->
+                <ScrollViewer x:Name="SettingsPanel" Visibility="Collapsed">
+                    <StackPanel Padding="20" Spacing="16" MaxWidth="720" HorizontalAlignment="Left">
+                        <TextBlock x:Name="SettingsTitle" Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="MicHeader" Text="麦克风" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="MicCombo" Grid.Column="0" HorizontalAlignment="Stretch" SelectionChanged="MicCombo_SelectionChanged" />
+                                <Button x:Name="MicRefreshButton" Grid.Column="1" Content="刷新" Click="MicRefreshButton_Click" />
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ModelHeader" Text="识别模型" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <Grid ColumnSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="ModelText" Grid.Column="0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <Button x:Name="ModelButton" Grid.Column="1" Content="更换模型" Click="ModelButton_Click" />
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="ColorHeader" Text="颜色" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox x:Name="ThemeCombo" HorizontalAlignment="Stretch" SelectionChanged="ThemeCombo_SelectionChanged">
+                                <ComboBoxItem Content="跟随系统" />
+                                <ComboBoxItem Content="亮" />
+                                <ComboBoxItem Content="暗" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="SensHeader" Text="识别灵敏度" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox x:Name="SensitivityCombo" HorizontalAlignment="Stretch" SelectionChanged="SensitivityCombo_SelectionChanged">
+                                <ComboBoxItem Content="低（更适合嘈杂环境）" />
+                                <ComboBoxItem Content="标准（默认）" />
+                                <ComboBoxItem Content="高（更易捕捉小声说话）" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="LangHeader" Text="识别的语言" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox x:Name="LanguageCombo" HorizontalAlignment="Stretch" SelectionChanged="LanguageCombo_SelectionChanged">
+                                <ComboBoxItem Content="自动识别（由模型判断）" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="UiLangHeader" Text="界面语言" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ComboBox x:Name="UiLangCombo" HorizontalAlignment="Stretch" SelectionChanged="UiLangCombo_SelectionChanged">
+                                <ComboBoxItem Content="中文" />
+                                <ComboBoxItem Content="English" />
+                            </ComboBox>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="GpuHeader" Text="GPU 加速" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ToggleSwitch x:Name="GpuToggle" OnContent="启用" OffContent="禁用" Toggled="GpuToggle_Toggled" />
+                            <ComboBox x:Name="GpuCombo" HorizontalAlignment="Stretch" SelectionChanged="GpuCombo_SelectionChanged">
+                                <ComboBoxItem Content="自动选择" />
+                            </ComboBox>
+                            <TextBlock x:Name="GpuHint" TextWrapping="Wrap" FontSize="12" Opacity="0.75" Visibility="Collapsed" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="AutoStartHeader" Text="开机自启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ToggleSwitch x:Name="AutoStartToggle" OnContent="启用" OffContent="禁用" Toggled="AutoStartToggle_Toggled" />
+                            <TextBlock x:Name="AutoStartHint" Text="开启后 Civra Pro 随电脑开机一起启动，开机时静默启动到系统托盘，不打开主界面；也可以在 Windows「设置 → 应用 → 启动」里开关这一项。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="CloseToTrayHeader" Text="关闭窗口时最小化到托盘" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <ToggleSwitch x:Name="CloseToTrayToggle" OnContent="启用" OffContent="禁用" Toggled="CloseToTrayToggle_Toggled" />
+                            <TextBlock x:Name="CloseToTrayHint" Text="开启后点关闭按钮会把窗口收进系统托盘，程序继续在后台运行；关闭该选项后，点关闭按钮将直接退出程序。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                        </StackPanel>
+
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="UpdateButton" Content="检查更新" Click="UpdateButton_Click" />
+                            <Button x:Name="HelpButton" Content="使用说明" Click="HelpButton_Click" />
+                            <Button x:Name="AboutButton" Content="关于" Click="AboutButton_Click" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
+        </NavigationView>
+
+        <!-- 底部状态栏 -->
+        <Border
+            Grid.Row="1"
+            Padding="16,8"
+            Background="{ThemeResource LayerFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="0,1,0,0">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="StatusText" Text="就绪" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                <ProgressRing x:Name="BusyRing" Grid.Column="1" Width="18" Height="18" IsActive="False" HorizontalAlignment="Right" VerticalAlignment="Center" />
+            </Grid>
+        </Border>
+    </Grid>
+</Window>

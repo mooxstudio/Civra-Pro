@@ -1,0 +1,54 @@
+// CivraSetup.rc —— Civra Pro 安装程序的图标、版本属性，以及内嵌的独立卸载程序
+//
+// 注意：IDR_UNINSTALLER 指向 CivraUninstaller.vcxproj 的 Release 产物
+//       （build\installer\Release\CivraUninstall.exe），
+//       所以打包脚本必须先编译卸载程序、再编译安装程序。
+//       直接在 VS 里单独编译本工程且尚未生成该文件时，会报 RC 打不开文件。
+
+// 本文件是 UTF-8 编码，含中文版本描述（UAC 提权框直接显示 FileDescription）；
+// 工程通过 rc.exe 的 /8（UTF-8-only）编译，否则会按系统 ANSI 代码页解析导致乱码。
+#include <windows.h>
+#include "resource_ids.h"
+
+#ifndef APP_VERSION_MAJOR
+#define APP_VERSION_MAJOR 1
+#define APP_VERSION_MINOR 0
+#define APP_VERSION_PATCH 0
+#endif
+
+IDI_APP_ICON ICON "..\\..\\resources\\UI\\LOGO1.ico"
+
+IDR_UNINSTALLER RCDATA "..\\..\\build\\installer\\Release\\CivraUninstall.exe"
+
+// 代码签名证书（DER，资源 ID 101 = IDR_CERT）。由 package_installer.ps1 从
+// certs\certificate.pem 生成；安装时写进本机「受信任的根证书颁发机构」+「受信任的发布者」。
+101 RCDATA "certs\\civra.cer"
+
+1 VERSIONINFO
+FILEVERSION     APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,0
+PRODUCTVERSION  APP_VERSION_MAJOR,APP_VERSION_MINOR,APP_VERSION_PATCH,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Civra"
+            VALUE "FileDescription",  "Civra Pro 安装程序"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "CivraSetup"
+            VALUE "LegalCopyright",   "Copyright (C) Civra"
+            VALUE "OriginalFilename", "CivraSetup.exe"
+            VALUE "ProductName",      "Civra Pro"
+            VALUE "ProductVersion",   "1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

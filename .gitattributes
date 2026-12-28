@@ -1,0 +1,20 @@
+# Normalize text files, keep Windows scripts CRLF
+* text=auto
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh  text eol=lf
+
+# Binary assets
+*.ico binary
+*.png binary
+*.jpg binary
+*.exe binary
+*.dll binary
+*.pdb binary
+*.lib binary
+*.gguf binary
+*.bin binary
+
+# Prebuilt llama.cpp static libraries are stored with Git LFS
+third_party/llama/lib/*.lib filter=lfs diff=lfs merge=lfs -text

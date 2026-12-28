@@ -1,0 +1,37 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Build Civra Pro (Release x64)",
+            "type": "shell",
+            "command": "${workspaceFolder}\\scripts\\build.bat",
+            "args": [
+                "Release"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [
+                "$msCompile"
+            ],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            },
+            "detail": "构建 src/ui/CivraWinUI.vcxproj，产物在 build/bin/x64/Release/"
+        },
+        {
+            "label": "Package installer (NoSign)",
+            "type": "shell",
+            "command": "${workspaceFolder}\\scripts\\package_installer.bat",
+            "args": [
+                "-NoSign"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "detail": "打包安装程序到 Release/Civra-Setup-<version>/（跳过签名）"
+        }
+    ]
+}

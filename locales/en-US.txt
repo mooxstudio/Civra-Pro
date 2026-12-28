@@ -1,0 +1,328 @@
+# English language pack
+#
+# 格式：<中文原文>=<英文文案>，以中文原文为键，缺词条时界面回退显示中文。
+# 行首 # 为注释，空行忽略；值支持 \n 换行，等号后的内容原样保留（含首尾空格）。
+# 修改后重新启动程序（或在“设置 → 界面语言”里重选一次）即可生效。
+#
+# Format: <Chinese source>=<English text>. Keys are the Chinese source strings;
+# missing keys fall back to Chinese. Lines starting with # are comments.
+
+# ---- 主窗口 / 按钮 ----
+听懂世界计划=Understand the World
+按住开始识别=Hold to start
+松开结束识别=Release to stop
+选择音频文件=Select audio file
+复制结果=Copy result
+保存结果=Save result
+清空=Clear
+设置=Settings
+提示=Notice
+确认=OK
+取消=Cancel
+出错=Error
+未知错误=Unknown error
+内存不足=Out of memory
+
+# ---- 设置菜单 ----
+关于=About
+关于 WRW+ Civar=About WRW+ Civar
+使用说明=Instructions
+使用说明.txt=Instructions.txt
+更换颜色=Change color
+暗=Dark
+亮=Light
+跟随系统=Follow system
+识别灵敏度=Sensitivity
+低（更适合嘈杂环境）=Low (better for noisy places)
+标准=Standard
+标准（默认）=Standard (default)
+高（更易捕捉小声说话）=High (picks up quiet speech)
+识别的语言=Recognition language
+更多语言=More languages
+自动=Auto
+自动识别=Auto detect
+自动识别（由模型判断）=Auto detect (decided by the model)
+更换模型=Change model
+更换麦克风=Change mic
+界面语言=Language
+中文=Chinese
+
+# ---- 状态栏 ----
+就绪=Ready
+就绪（=Ready (
+就绪（CPU）=Ready (CPU)
+）[=) [
+识别中：=Recognizing: 
+识别语言：=Language: 
+识别灵敏度：=Sensitivity: 
+麦克风：=Mic: 
+麦克风：默认设备=Mic: Default device
+模型：=Model: 
+CPU 推理 · 上下文=CPU inference · context
+显存=VRAM
+· 批= · batch
+· 编码器= · encoder
+层 · 批= layers · batch
+（已用时= (elapsed
+秒）=s)
+GPU 加速：已启用 ·=GPU acceleration: enabled ·
+GPU 加速：已禁用，使用 CPU 推理=GPU acceleration disabled, using CPU inference
+正在切换到 GPU 加速 ·=Switching to GPU acceleration ·
+正在切换到 CPU 推理，模型重新加载中...=Switching to CPU inference, reloading model...
+，模型重新加载中...=, reloading model...
+正在启动识别服务...=Starting recognition service...
+正在初始化推理后端...=Initializing inference backend...
+正在加载识别模型...=Loading recognition model...
+正在预热推理管线...=Warming up inference pipeline...
+正在解码音频...=Decoding audio...
+正在处理音频文件...=Processing audio file...
+正在识别音频文件...=Recognizing audio file...
+正在麦克风识别...=Recognizing from microphone...
+正在结束识别...=Finishing recognition...
+界面语言已切换=Interface language changed
+已切换麦克风：=Microphone changed: 
+文本框已清空=Text box cleared
+识别结果已复制到剪贴板=Result copied to clipboard
+结果已保存到 Result\=Result saved to Result\
+（禁用）= (disabled)
+（未检测到可用 GPU）= (no usable GPU detected)
+（未检测到可选项）= (nothing available)
+（模型加载完成后可查看显卡列表）= (GPU list available after the model loads)
+
+# ---- 识别流程 / 结果 ----
+麦克风识别完成=Mic recognition finished
+麦克风识别完成：未识别到内容=Mic recognition finished: no speech detected
+文件识别完成=File transcription finished
+文件识别完成：未识别到内容=File transcription finished: no speech detected
+麦克风识别失败：=Mic recognition failed: 
+麦克风识别失败：识别服务未就绪=Mic recognition failed: recognition service not ready
+文件识别失败：=File transcription failed: 
+文件识别失败：识别服务未就绪=File transcription failed: recognition service not ready
+识别错误=Recognition error
+识别失败（音频编码或前向计算出错）=Recognition failed (audio encoding or forward pass error)
+当前没有识别结果可复制=There is no result to copy
+当前没有识别结果可保存=There is no result to save
+保存失败：写入文件时出错=Save failed: error writing file
+无法生成保存文件名=Cannot generate a save file name
+识别模型加载中，请稍候...=Recognition model is loading, please wait...
+识别模型尚未加载完成，请稍候再试=The model is still loading, please try again shortly
+模型尚未加载=Model not loaded yet
+请先选择一个模型=Select a model first
+请先选择一个设备=Select a device first
+请先停止识别再更换模型=Stop recognition before changing the model
+请先停止识别再更换麦克风=Stop recognition before changing the microphone
+请先停止识别再调整 GPU 加速设置=Stop recognition before changing GPU acceleration
+识别服务已退出，请在“设置 -> 更换模型”中重新加载模型=The recognition service exited. Reload the model in "Settings -> Change model"
+无法启动识别服务=Cannot start recognition service
+服务已在运行=Service already running
+
+# ---- 启动 / 窗口 ----
+启动失败=Startup failed
+项目启动失败：=Startup failed: 
+项目启动失败：未知错误=Startup failed: unknown error
+创建主窗口失败=Failed to create main window
+注册窗口类失败=Failed to register window class
+COM 初始化失败=COM initialization failed
+无法打开说明文件：=Cannot open the instructions file:
+无法打开链接，请检查系统默认浏览器设置。=Cannot open the link. Check your default browser settings.
+
+# ---- 文件对话框 / 选择器 ----
+音频文件=Audio files
+所有文件=All files
+选择识别模型文件（mmproj 需放在同一目录）=Select recognition model file (mmproj must be in the same folder)
+Qwen3-ASR 模型文件=Qwen3-ASR model files
+选择识别模型=Select recognition model
+选择音频输入设备=Select audio input device
+使用选中模型=Use selected model
+使用选中设备=Use selected device
+浏览模型文件...=Browse model files...
+models 目录下已检测到的 GGUF 模型文件：=GGUF model files detected in the models folder:
+已检测到的音频输入设备：=Detected audio input devices:
+音频输入设备=Audio input devices
+[设备 #=[Device #
+设备=Device
+默认设备=Default device
+无=None
+自动选择=Auto select
+更换识别模型=Change recognition model
+更换麦克风设备=Change mic device
+GPU 加速=GPU acceleration
+启用=Enable
+禁用=Disable
+
+# ---- 麦克风采集 ----
+无法获取采集接口=Cannot get capture interface
+无法创建音频设备枚举器=Cannot create audio device enumerator
+无法检测=Cannot detect
+找不到指定录音设备=Specified recording device not found
+无法激活音频客户端=Cannot activate audio client
+无法获取设备音频格式=Cannot get device audio format
+未检测到可用的音频输入设备，请确认麦克风已连接并在系统设置中启用=No audio input device found. Make sure a microphone is connected and enabled in system settings
+无法创建音频事件=Cannot create audio event
+无法开始录音=Cannot start recording
+音频初始化失败（设备可能被独占）=Audio initialization failed (device may be exclusive)
+打不开麦克风，可能被其它程序占用了；关掉占用它的程序后再试。=Cannot open the mic; it may be in use by another program. Close that program and try again.
+麦克风已断开，请检查设备连接后重试。=The mic was disconnected. Check the device connection and try again.
+
+# ---- 文件 / ffmpeg ----
+未配置 ffmpeg=ffmpeg not configured
+无法启动 ffmpeg=Cannot start ffmpeg
+文件识别失败：未找到 ffmpeg。请将 ffmpeg.exe 放入程序目录的 ffmpeg\ 文件夹，或加入 PATH=File transcription failed: ffmpeg not found. Put ffmpeg.exe in the ffmpeg\ folder next to the program, or add it to PATH
+无法创建临时文件=Cannot create temp file
+无法获取临时目录=Cannot get temp directory
+音频解码失败（文件可能已损坏或格式不受支持）=Audio decoding failed (file may be corrupted or unsupported)
+音频为空或无法解码=Audio is empty or cannot be decoded
+音频编码失败=Audio encoding failed
+音频 token 化失败=Audio tokenization failed
+
+# ---- 模型相关提示 ----
+还没有选择模型，请在「设置 → 更换模型」里选一个 Qwen3-ASR 模型。=No model selected yet. Choose a Qwen3-ASR model in Settings → Change model.
+没有找到可用的模型：请把 Qwen3-ASR 的模型和 mmproj-*.gguf 放进 models 文件夹，=No usable model found. Put the Qwen3-ASR model and mmproj-*.gguf into the models folder, 
+找不到模型文件，它可能被移动或删除了，请在「设置 → 更换模型」里重新选择。=Model file not found; it may have been moved or deleted. Choose it again in Settings → Change model.
+模型没能加载，请重新选一次模型后再试。=The model failed to load. Pick the model again and retry.
+模型没能加载，请重新选一次模型；仍然失败可在「设置 → GPU 加速」里选「仅用 CPU」。=The model failed to load. Pick the model again; if it still fails, choose “CPU only” in Settings → GPU acceleration.
+模型文件读不出来，可能没下载完整或已损坏；显存不够时也会这样。请先重新下载模型，=Cannot read the model file; the download may be incomplete or corrupted (this also happens when VRAM is short). Download the model again, 
+仍不行可改选 0.6B 模型，或在「设置 → GPU 加速」里选「仅用 CPU」。=if it still fails, try the 0.6B model or choose “CPU only” in Settings → GPU acceleration.
+显存不足，模型放不进显卡。可关掉其它占用显卡的程序，或在「设置 → GPU 加速」里=Not enough VRAM to fit the model. Close other GPU-heavy programs, or in Settings → GPU acceleration 
+选「仅用 CPU」。=choose “CPU only”.
+这个模型缺少配套的音频文件（mmproj-*.gguf），请把它和模型放在同一个文件夹，=This model is missing its audio file (mmproj-*.gguf). Put it in the same folder as the model, 
+或重新下载 mmproj 文件后再试。=or download the mmproj file again and retry.
+模型和音频文件（mmproj）不配套，请让两个文件名里的 0.6B / 1.7B 保持一致，=The model and audio file (mmproj) do not match; the 0.6B / 1.7B in both file names must match, 
+并且两个文件名里的 0.6B / 1.7B 要一致。=and the 0.6B / 1.7B in both file names must match.
+这个模型文件是「单文件合并版」，本程序无法使用，请在「设置 → 更换模型」里=This model file is a single-file build that this program cannot use. In Settings → Change model 
+改选随程序的 Qwen3-ASR 模型（模型与 mmproj 两个文件配套的那一项）。=choose the bundled Qwen3-ASR entry (the pair of model + mmproj files).
+」不像是识别模型文件，仍要尝试加载吗？=" does not look like a recognition model. Load it anyway?
+或在「设置 → 更换模型」里手动选择。=or pick one manually in Settings → Change model.
+
+# ---- 识别语言名称（菜单与状态栏显示） ----
+英语=English
+粤语=Cantonese
+日语=Japanese
+韩语=Korean
+法语=French
+德语=German
+西班牙语=Spanish
+俄语=Russian
+葡萄牙语=Portuguese
+意大利语=Italian
+阿拉伯语=Arabic
+印地语=Hindi
+泰语=Thai
+越南语=Vietnamese
+印尼语=Indonesian
+马来语=Malay
+菲律宾语=Filipino
+土耳其语=Turkish
+波斯语=Persian
+荷兰语=Dutch
+瑞典语=Swedish
+丹麦语=Danish
+芬兰语=Finnish
+波兰语=Polish
+捷克语=Czech
+希腊语=Greek
+匈牙利语=Hungarian
+马其顿语=Macedonian
+罗马尼亚语=Romanian
+（CUDA）= (CUDA)
+（Vulkan）= (Vulkan)
+
+# ---- 关于 ----
+基于 llama.cpp + Qwen3-ASR-0.6B 的本地离线语音识别工具，=Local offline speech recognition built on llama.cpp + Qwen3-ASR-0.6B,
+显卡加速（NVIDIA CUDA / Vulkan，AMD / Intel 走 Vulkan），=with GPU acceleration (NVIDIA CUDA / Vulkan, AMD / Intel via Vulkan),
+支持麦克风实时识别与音频文件转写。=Supporting live mic recognition and audio-file transcription.
+所有识别均在本地完成，无需联网。=Everything runs locally, no network required.
+内置组件：=Built-in components:
+· llama.cpp / ggml —— 推理引擎（Vulkan / CUDA GPU 后端）=· llama.cpp / ggml — inference engine (Vulkan / CUDA GPU backends)
+· Qwen3-ASR（0.6B / 1.7B）—— 识别模型（音频编码器 mmproj + 文本解码器）=· Qwen3-ASR (0.6B / 1.7B) — recognition model (audio encoder mmproj + text decoder)
+· WASAPI —— 麦克风音频采集（系统原生，无需第三方库）=· WASAPI — mic capture (built into Windows, no third-party library)
+· ffmpeg —— 音频格式转换（文件识别时使用，可外置）=· ffmpeg — audio format conversion (used for file transcription, can be external)
+模型下载地址（GGUF 格式）：=Model download (GGUF):
+音频编码器=audio encoder
+解码器=decoder
+推理上下文=inference context
+
+# ---- WinUI 新版界面（MainWindow.xaml）----
+语音识别=Speech recognition
+识别结果将显示在这里=Recognition results will appear here
+麦克风=Microphone
+识别模型=Recognition model
+颜色=Color
+刷新=Refresh
+未检测到麦克风=No microphone detected
+界面语言已切换=Display language changed
+按住「按住开始识别」说话，松开即出结果；「选择音频文件」可转写 wav/mp3 等音频。=Hold "Hold to start recognition" and speak, release to get the result. "Select audio file" transcribes wav/mp3 and other audio.
+模型、麦克风、灵敏度、语言、GPU 加速均可在「设置」页调整。=Model, microphone, sensitivity, language and GPU acceleration can all be adjusted on the Settings page.
+基于 llama.cpp + Qwen3-ASR 的本地离线语音识别工具。=Local offline speech recognition built on llama.cpp + Qwen3-ASR.
+该软件完全免费，谨防上当受骗=This software is completely free of charge — beware of scams.
+官网：=Official website: 
+
+# ---- 版本更新 ----
+检查更新=Check for updates
+正在检查更新...=Checking for updates...
+发现新版本，建议前往下载页获取最新版本。=A new version is available. Get the latest build from the download page.
+发现新版本：=New version available: 
+最新版本：=Latest version: 
+当前版本：=Current version: 
+当前已是最新版本=You already have the latest version
+当前已是最新版本。=You already have the latest version.
+无法连接到更新服务器，请稍后再试。=Cannot reach the update server. Please try again later.
+更新服务器拒绝了本次请求（已被防火墙拦截），请稍后再试。=The update server rejected this request (blocked by a firewall). Please try again later.
+更新服务器拒绝了本次请求，请稍后再试=The update server rejected this request. Please try again later
+更新信息解析失败，请稍后再试。=Could not read the update information. Please try again later.
+
+# ---- GPU 加速诊断提示 ----
+NVIDIA 显卡驱动版本过旧（CUDA 13 需要 R580 或更新版本），CUDA 暂时不可用，已改用 Vulkan 加速。更新显卡驱动后会自动启用 CUDA。=The NVIDIA driver is too old for CUDA 13 (R580 or newer is required), so Vulkan acceleration is used for now. CUDA turns on automatically after the driver is updated.
+这台 NVIDIA 显卡的架构不在内置 CUDA 支持范围内（支持 RTX 20/30/40/50 系、RTX PRO 与 A100/H100/H200/B200 等 Turing 及更新架构），已改用 Vulkan 加速。=This NVIDIA GPU's architecture is not covered by the built-in CUDA build (RTX 20/30/40/50 series, RTX PRO, and A100/H100/H200/B200 and other Turing-or-newer architectures are supported), so Vulkan acceleration is used.
+没有检测到可用的 NVIDIA 显卡，已改用 Vulkan 加速。=No usable NVIDIA GPU detected; Vulkan acceleration is used instead.
+缺少 CUDA 运行库文件，CUDA 暂时不可用，已改用 Vulkan 加速。重新解压完整的安装包即可恢复。=CUDA runtime files are missing, so CUDA is unavailable and Vulkan acceleration is used. Unzip the complete package again to restore it.
+CUDA 初始化失败，已改用 Vulkan 加速。=CUDA initialization failed; Vulkan acceleration is used instead.
+
+# ---- 系统托盘 / 后台留存 ----
+正在后台运行=Runs in the background
+显示主界面=Show main window
+退出=Exit
+程序已最小化到系统托盘继续运行。点击托盘图标可重新打开主界面，右键托盘图标可以打开菜单。=Civar keeps running in the system tray. Click the tray icon to reopen the main window; right-click the icon to open the menu.
+关闭窗口时最小化到托盘=Minimize to the system tray when closing the window
+开启后点关闭按钮会把窗口收进系统托盘，程序继续在后台运行；关闭该选项后，点关闭按钮将直接退出程序。=When enabled, closing the window keeps Civar running in the system tray. When disabled, closing the window exits the app.
+
+# ---- 开机自启动（HKCU Run，与 Windows「设置 → 应用 → 启动」同源）----
+开机自启动=Start with Windows
+开启后 Civra Pro 随电脑开机一起启动，开机时静默启动到系统托盘，不打开主界面；也可以在 Windows「设置 → 应用 → 启动」里开关这一项。=Civra Pro starts automatically when Windows starts and launches silently into the system tray without opening the main window. You can also turn this on or off in Windows Settings → Apps → Startup.
+已开启随电脑开机启动=Start with Windows enabled
+已关闭随电脑开机启动=Start with Windows disabled
+设置开机自启动失败（注册表写入被拒绝）。=Could not change the "start with Windows" setting (registry write was denied).
+这是第一次关闭窗口。先确认两个常用选项（之后可以在设置页里随时修改）：=This is the first time you close the window. Please confirm two common options (you can change them later in Settings):
+收进托盘后程序继续在后台运行，点托盘图标可以重新打开主界面。=While in the tray, Civra Pro keeps running in the background. Click the tray icon to reopen the main window.
+确定=OK
+以后再说=Not now
+
+# ---- 侧载输入法 ----
+输入法=Input method
+启用输入法=Enable input method
+输入法设置=Input method settings
+开启后，Civra Pro 在运行时（包括最小化到托盘后台运行时）会监听全局快捷键，用于语音识别并直接输入到当前程序。=When enabled, Civra Pro listens for the global hotkey while running (including in the tray) and types recognized speech into the active app.
+语音输入快捷键=Voice input hotkey
+恢复默认=Reset to default
+点击快捷键按钮后按下新的组合键（需包含 Ctrl / Alt / Shift / Win 中的至少一个），按 Esc 取消。=Click the hotkey button and press a new key combination (with at least one of Ctrl / Alt / Shift / Win). Press Esc to cancel.
+使用方法=How to use
+1. 按住快捷键并说话进行语音识别，识别内容会实时显示在输入法选择框中。\n2. 松开快捷键结束录音并等待识别完成。\n3. 识别完成后按 Enter 或点击选择框中的文字，即可输入到当前光标位置；按 Esc 取消。\n本功能仅作为当前输入的侧载扩展，不会注册到 Windows 输入法列表。=1. Hold the hotkey and speak; recognized text appears live in the input box.\n2. Release the hotkey to stop recording and wait for recognition to finish.\n3. When finished, press Enter or click the recognized text to type it at the cursor; press Esc to cancel.\nThis is a sideloaded input extension and is not registered in the Windows input method list.
+语音输入=Voice input
+正在聆听...=Listening...
+正在识别...=Recognizing...
+已识别=Recognized
+正在聆听，请说话...=Listening, please speak...
+正在识别，请稍候...=Recognizing, please wait...
+松开快捷键结束并识别 · Esc 取消=Release the hotkey to finish and recognize · Esc to cancel
+正在完成识别，请稍候 · Esc 取消=Finishing recognition, please wait · Esc to cancel
+按 Enter 或点击文字输入 · Esc 取消=Press Enter or click the text to input · Esc to cancel
+松开结束 · Esc 取消=Release to finish · Esc to cancel
+Esc 取消=Esc to cancel
+Enter 输入 · Esc 取消=Enter to insert · Esc to cancel
+快捷键注册失败，可能已被其他程序占用，请更换快捷键。=Failed to register the hotkey; it may be in use by another program. Choose another hotkey.
+请按下快捷键...=Press the hotkey...
+快捷键需包含 Ctrl / Alt / Shift / Win 中的至少一个。=The hotkey must include at least one of Ctrl / Alt / Shift / Win.
+语音模型尚未就绪，请稍候再试=Speech model is not ready yet. Please try again shortly.
+当前正在识别，请先结束=Recognition is currently running. Please finish it first.
+无法启动语音识别=Could not start speech recognition
+未识别到内容，请重试=No speech recognized. Please try again.

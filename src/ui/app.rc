@@ -1,0 +1,39 @@
+// Application icon resource.
+// Resource ID 1 is the default icon shown for the exe in Explorer / taskbar / Start menu.
+#define IDI_APP_ICON 1
+IDI_APP_ICON ICON "..\\..\\resources\\UI\\LOGO1.ico"
+
+// 版本信息：Windows 的「设置 → 应用 → 启动」列表、任务管理器「启动」页和文件属性
+// 都从这里的 FileDescription 取显示名。没有这段资源时这两处只会显示 exe 文件名，
+// 用户看不出这是哪个程序，也就不好判断该不该关掉它的开机自启动。
+// 只放 ASCII 文案：rc.exe 默认按本地代码页解析文件，写中文在非中文系统上会乱码。
+// 数字版本号请与 ..\core\version.h 里的 APP_VERSION_* 保持一致。
+#include <winver.h>
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Civra"
+            VALUE "FileDescription",  "Civra Pro"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "Civra Pro"
+            VALUE "OriginalFilename", "Civra Pro.exe"
+            VALUE "ProductName",      "Civra Pro"
+            VALUE "ProductVersion",   "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
