@@ -21,6 +21,7 @@ resources/models/
   - 国内可用镜像：`https://hf-mirror.com/`
   - 下载后保持上表文件名不变，识别模型与 `mmproj` 的规模标签（0.6B / 1.7B）需配套。
 - Silero VAD v5：`ggml-silero-v5.1.2.bin`，放入 `resources/models/vad/`。
+- 可在官网`https://mooxstudio.rth1.xyz/`下载
 
 ## 说明
 
