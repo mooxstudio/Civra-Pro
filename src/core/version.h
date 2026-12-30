@@ -13,7 +13,7 @@
 
 
 // 版本阶段（Beta / RC / Alpha /正式版留空）
-#define APP_VERSION_STAGE L"Beta1"  // Beta / RC / Alpha
+#define APP_VERSION_STAGE L"Beta2"  // Beta / RC / Alpha
 
 // ---- 以下为自动拼接，通常无需手动修改 ----
 #define CIVRA_STR_IMPL(x) L#x

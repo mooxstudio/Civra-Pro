@@ -4,12 +4,23 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#ifdef __has_include
+#if __has_include(<winrt/Microsoft.UI.Interop.h>)
+#include <winrt/Microsoft.UI.Xaml.Hosting.h>
+#include <winrt/Microsoft.UI.Content.h>
+#include <winrt/Windows.Graphics.h>
+#include <winrt/Microsoft.UI.Interop.h>
+#define CIVRA_IME_XAML_HOST 1
+#endif
+#endif
 
 namespace
 {
     constexpr const wchar_t* kClassName = L"CivraImePopup";
     constexpr UINT_PTR kHideTimerId = 1;
+    constexpr UINT_PTR kSpinTimerId = 2;
     constexpr UINT kHideDelayMs = 3200;
+    constexpr UINT kSpinTickMs = 90;
 
     struct Layout
     {
@@ -132,8 +143,9 @@ namespace
         L.gapHint = S(3, dpi);
         L.hintH = S(14, dpi);
         L.lineH = S(18, dpi);
-        L.showHint = (mode != Mode::Message);
-        L.showIcon = (mode == Mode::Recording || mode == Mode::Finishing);
+        L.showHint = (mode != Mode::Message && mode != Mode::Loading);
+        L.showIcon = (mode == Mode::Loading || mode == Mode::Recording ||
+                      mode == Mode::Finishing);
 
         HFONT body = MakeFont(14, FW_NORMAL, dpi);
         HFONT smallFont = MakeFont(11, FW_NORMAL, dpi);
@@ -196,6 +208,28 @@ namespace
 
 namespace civra
 {
+#ifdef CIVRA_IME_XAML_HOST
+    // WinUI3 XAML Island 承载层：用原生 ProgressRing 绘制高 DPI 矢量加载动画。
+    // 仅用于 Loading 状态的小块区域；初始化/显示失败时 ok=false，自动回退 GDI 圆环。
+    struct ImePopup::XamlHost
+    {
+        winrt::Microsoft::UI::Xaml::Hosting::DesktopWindowXamlSource source{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::Grid root{ nullptr };
+        winrt::Microsoft::UI::Xaml::Controls::ProgressRing ring{ nullptr };
+        winrt::Microsoft::UI::Content::DesktopChildSiteBridge bridge{ nullptr };
+        bool ok = false;
+    };
+
+    namespace
+    {
+        winrt::Windows::UI::Color ToWinColor(COLORREF c)
+        {
+            return winrt::Windows::UI::ColorHelper::FromArgb(
+                255, GetRValue(c), GetGValue(c), GetBValue(c));
+        }
+    }
+#endif
+
     ImePopup::~ImePopup() { Destroy(); }
 
     void ImePopup::EnsureClass()
@@ -291,6 +325,19 @@ namespace civra
             return 0;
         case WM_TIMER:
             if (wParam == kHideTimerId) { self->Hide(); return 0; }
+            if (wParam == kSpinTimerId)
+            {
+                if (self->mode_ == Mode::Loading && !self->XamlLoadingReady())
+                {
+                    self->loadingAngle_ = (self->loadingAngle_ + 30) % 360;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                else
+                {
+                    KillTimer(hwnd, kSpinTimerId);
+                }
+                return 0;
+            }
             break;
         case WM_PAINT:
         {
@@ -318,10 +365,13 @@ namespace civra
         case WM_DPICHANGED:
             self->dpi_ = (int)HIWORD(wParam);
             if (self->dpi_ <= 0) self->dpi_ = 96;
-            InvalidateRect(hwnd, nullptr, TRUE);
+            if (self->mode_ != Mode::Hidden) self->ApplyLayoutAndShow();
+            else InvalidateRect(hwnd, nullptr, TRUE);
             return 0;
         case WM_DESTROY:
+            self->DestroyXamlLoading();
             KillTimer(hwnd, kHideTimerId);
+            KillTimer(hwnd, kSpinTimerId);
             self->hideTimer_ = 0;
             self->hwnd_ = nullptr;
             self->mode_ = Mode::Hidden;
@@ -335,6 +385,24 @@ namespace civra
     {
         if (dark_ == dark) return;
         dark_ = dark;
+#ifdef CIVRA_IME_XAML_HOST
+        if (xamlHost_ && xamlHost_->ok)
+        {
+            try
+            {
+                const Colors C = Palette(dark_);
+                if (xamlHost_->root)
+                {
+                    xamlHost_->root.RequestedTheme(dark_ ? winrt::Microsoft::UI::Xaml::ElementTheme::Dark
+                                                          : winrt::Microsoft::UI::Xaml::ElementTheme::Light);
+                    xamlHost_->root.Background(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(ToWinColor(C.bg)));
+                }
+                if (xamlHost_->ring)
+                    xamlHost_->ring.Foreground(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(ToWinColor(C.accent)));
+            }
+            catch (...) {}
+        }
+#endif
         if (hwnd_ && IsWindowVisible(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
@@ -345,10 +413,139 @@ namespace civra
         return hwnd_ && IsWindow(hwnd_) && IsWindowVisible(hwnd_);
     }
 
+    void ImePopup::StopSpinTimer()
+    {
+        if (hwnd_ && IsWindow(hwnd_)) KillTimer(hwnd_, kSpinTimerId);
+    }
+
+    bool ImePopup::XamlLoadingReady() const
+    {
+#ifdef CIVRA_IME_XAML_HOST
+        return xamlHost_ && xamlHost_->ok && xamlHost_->bridge;
+#else
+        return false;
+#endif
+    }
+
+    void ImePopup::ShowXamlLoading(const RECT& box, int dpi)
+    {
+#ifdef CIVRA_IME_XAML_HOST
+        if (!hwnd_ || !IsWindow(hwnd_)) return;
+        if (!xamlHost_)
+        {
+            xamlHost_ = new XamlHost();
+            try
+            {
+                auto source = winrt::Microsoft::UI::Xaml::Hosting::DesktopWindowXamlSource();
+                source.Initialize(winrt::Microsoft::UI::GetWindowIdFromWindow(hwnd_));
+
+                const Colors C = Palette(dark_);
+                winrt::Microsoft::UI::Xaml::Controls::Grid root;
+                root.RequestedTheme(dark_ ? winrt::Microsoft::UI::Xaml::ElementTheme::Dark
+                                          : winrt::Microsoft::UI::Xaml::ElementTheme::Light);
+                root.Background(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(ToWinColor(C.bg)));
+
+                winrt::Microsoft::UI::Xaml::Controls::ProgressRing ring;
+                ring.IsIndeterminate(true);
+                ring.IsActive(true);
+                ring.Width(S(18, dpi));
+                ring.Height(S(18, dpi));
+                ring.Foreground(winrt::Microsoft::UI::Xaml::Media::SolidColorBrush(ToWinColor(C.accent)));
+                ring.HorizontalAlignment(winrt::Microsoft::UI::Xaml::HorizontalAlignment::Center);
+                ring.VerticalAlignment(winrt::Microsoft::UI::Xaml::VerticalAlignment::Center);
+                root.Children().Append(ring);
+                source.Content(root);
+
+                xamlHost_->source = source;
+                xamlHost_->root = root;
+                xamlHost_->ring = ring;
+                xamlHost_->bridge = source.SiteBridge();
+                xamlHost_->ok = true;
+            }
+            catch (...)
+            {
+                try
+                {
+                    if (xamlHost_->source) xamlHost_->source.Close();
+                }
+                catch (...) {}
+                xamlHost_->ok = false;
+            }
+        }
+        if (!xamlHost_->ok || !xamlHost_->bridge) return;
+        try
+        {
+            if (xamlHost_->ring) xamlHost_->ring.IsActive(true);
+            const int tile = S(26, dpi);
+            const int cx = (box.left + box.right) / 2;
+            const int cy = (box.top + box.bottom) / 2;
+            winrt::Windows::Graphics::RectInt32 rect{ cx - tile / 2, cy - tile / 2, tile, tile };
+            xamlHost_->bridge.MoveAndResize(rect);
+            xamlHost_->bridge.Show();
+        }
+        catch (...)
+        {
+            xamlHost_->ok = false;
+        }
+#else
+        (void)box;
+        (void)dpi;
+#endif
+    }
+
+    void ImePopup::HideXamlLoading()
+    {
+#ifdef CIVRA_IME_XAML_HOST
+        if (!xamlHost_ || !xamlHost_->ok) return;
+        try
+        {
+            if (xamlHost_->ring) xamlHost_->ring.IsActive(false);
+            if (xamlHost_->bridge) xamlHost_->bridge.Hide();
+        }
+        catch (...) {}
+#endif
+    }
+
+    void ImePopup::DestroyXamlLoading()
+    {
+#ifdef CIVRA_IME_XAML_HOST
+        if (!xamlHost_) return;
+        try
+        {
+            if (xamlHost_->bridge) xamlHost_->bridge.Hide();
+            if (xamlHost_->ring) xamlHost_->ring.IsActive(false);
+            if (xamlHost_->source)
+            {
+                xamlHost_->source.Content(nullptr);
+                xamlHost_->source.Close();
+            }
+        }
+        catch (...) {}
+        delete xamlHost_;
+        xamlHost_ = nullptr;
+#endif
+    }
+
+    void ImePopup::ShowLoading()
+    {
+        CreateWindowIfNeeded();
+        if (!hwnd_) return;
+        KillTimer(hwnd_, kHideTimerId);
+        hideTimer_ = 0;
+        mode_ = Mode::Loading;
+        text_.clear();
+        message_.clear();
+        hover_ = false;
+        loadingAngle_ = 0;
+        ApplyLayoutAndShow();
+        if (!XamlLoadingReady()) SetTimer(hwnd_, kSpinTimerId, kSpinTickMs, nullptr);
+    }
+
     void ImePopup::ShowRecording(const std::wstring& hotkeyText)
     {
         CreateWindowIfNeeded();
         if (!hwnd_) return;
+        StopSpinTimer();
         KillTimer(hwnd_, kHideTimerId);
         hideTimer_ = 0;
         mode_ = Mode::Recording;
@@ -370,6 +567,7 @@ namespace civra
     void ImePopup::SetFinishing(const std::wstring& text)
     {
         if (!hwnd_) return;
+        StopSpinTimer();
         mode_ = Mode::Finishing;
         text_ = text;
         hover_ = false;
@@ -380,6 +578,7 @@ namespace civra
     {
         CreateWindowIfNeeded();
         if (!hwnd_) return;
+        StopSpinTimer();
         KillTimer(hwnd_, kHideTimerId);
         hideTimer_ = 0;
         mode_ = Mode::Ready;
@@ -392,6 +591,7 @@ namespace civra
     {
         CreateWindowIfNeeded();
         if (!hwnd_) return;
+        StopSpinTimer();
         KillTimer(hwnd_, kHideTimerId);
         mode_ = Mode::Message;
         text_ = message;
@@ -403,9 +603,11 @@ namespace civra
 
     void ImePopup::Hide()
     {
+        HideXamlLoading();
         if (hwnd_)
         {
             KillTimer(hwnd_, kHideTimerId);
+            KillTimer(hwnd_, kSpinTimerId);
             hideTimer_ = 0;
             ShowWindow(hwnd_, SW_HIDE);
         }
@@ -416,9 +618,11 @@ namespace civra
 
     void ImePopup::Destroy()
     {
+        DestroyXamlLoading();
         if (hwnd_ && IsWindow(hwnd_))
         {
             KillTimer(hwnd_, kHideTimerId);
+            KillTimer(hwnd_, kSpinTimerId);
             DestroyWindow(hwnd_);
             hwnd_ = nullptr;
         }
@@ -461,6 +665,8 @@ namespace civra
 
         HRGN rgn = CreateRoundRectRgn(0, 0, L.w + 1, L.h + 1, S(8, dpi_), S(8, dpi_));
         if (rgn) SetWindowRgn(hwnd_, rgn, TRUE);
+        if (mode_ == Mode::Loading) ShowXamlLoading(L.box, dpi_);
+        else HideXamlLoading();
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
@@ -589,6 +795,48 @@ namespace civra
         DeleteObject(pen);
     }
 
+    void ImePopup::DrawLoadingIcon(HDC hdc, const RECT& rc, COLORREF color)
+    {
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w <= 0 || h <= 0) return;
+        const double cx = (rc.left + rc.right) * 0.5;
+        const double cy = (rc.top + rc.bottom) * 0.5;
+        const int stroke = std::max(1, S(2, dpi_));
+        const double r = std::max(2.0, std::min(w, h) * 0.5 - stroke);
+        const double pi = 3.14159265358979323846;
+
+        // 底环（浅色轨道）
+        {
+            HPEN track = CreatePen(PS_SOLID, std::max(1, stroke - 1),
+                                   dark_ ? RGB(86, 86, 86) : RGB(200, 200, 200));
+            HGDIOBJ oldPen = SelectObject(hdc, track);
+            HGDIOBJ oldBrush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Ellipse(hdc, (int)std::lround(cx - r), (int)std::lround(cy - r),
+                    (int)std::lround(cx + r), (int)std::lround(cy + r));
+            SelectObject(hdc, oldBrush);
+            SelectObject(hdc, oldPen);
+            DeleteObject(track);
+        }
+
+        // 旋转中的 270° 弧段
+        constexpr int N = 24;
+        POINT pts[N + 1];
+        const double start = (double)loadingAngle_ * pi / 180.0;
+        const double sweep = 1.5 * pi;
+        for (int i = 0; i <= N; ++i)
+        {
+            const double a = start + sweep * (double)i / (double)N;
+            pts[i].x = (int)std::lround(cx + r * std::cos(a));
+            pts[i].y = (int)std::lround(cy + r * std::sin(a));
+        }
+        HPEN pen = CreatePen(PS_SOLID, stroke, color);
+        HGDIOBJ oldPen = SelectObject(hdc, pen);
+        Polyline(hdc, pts, N + 1);
+        SelectObject(hdc, oldPen);
+        DeleteObject(pen);
+    }
+
     void ImePopup::Paint(HDC hdc, const RECT& rc)
     {
         const Colors C = Palette(dark_);
@@ -626,7 +874,15 @@ namespace civra
         HFONT bodyFont = MakeFont(14, FW_NORMAL, dpi);
 
         if (L.showIcon)
-            DrawMicIcon(hdc, L.iconRc, C.accent);
+        {
+            if (mode_ == Mode::Loading)
+            {
+                // WinUI3 ProgressRing 承载成功时由 XAML Island 绘制，GDI 只画回退圆环
+                if (!XamlLoadingReady()) DrawLoadingIcon(hdc, L.iconRc, C.accent);
+            }
+            else
+                DrawMicIcon(hdc, L.iconRc, C.accent);
+        }
 
         if (!text_.empty())
         {

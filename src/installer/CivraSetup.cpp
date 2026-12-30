@@ -193,6 +193,129 @@ bool RemoveTreeRetry(const std::wstring& dir, int attempts = 20)
     return !DirExists(dir);
 }
 
+bool ReadExact(HANDLE f, void* buf, DWORD bytes);
+
+// 读取 payload 头部判断包类型：1 = 更新包（不含模型），0 = 完整安装包。
+bool ReadPayloadKind(const std::wstring& payloadPath, bool* isUpdate, std::wstring* error)
+{
+    HANDLE f = CreateFileW(payloadPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+    {
+        *error = L"找不到安装数据 payload.dat，请把它和安装程序放在同一个文件夹。";
+        return false;
+    }
+    char magic[16] = {};
+    const bool got = ReadExact(f, magic, 16);
+    CloseHandle(f);
+    if (!got ||
+        (memcmp(magic, kPayloadMagic, 16) != 0 &&
+         memcmp(magic, kPayloadMagicUpdate, 16) != 0))
+    {
+        *error = L"安装数据 payload.dat 已损坏（文件头不正确）。";
+        return false;
+    }
+    *isUpdate = (memcmp(magic, kPayloadMagicUpdate, 16) == 0);
+    return true;
+}
+
+bool DirHasGguf(const std::wstring& dir)
+{
+    if (!DirExists(dir)) return false;
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(Join(dir, L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool found = false;
+    do {
+        const std::wstring name = fd.cFileName;
+        if (name == L"." || name == L"..") continue;
+        const std::wstring full = Join(dir, name);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+        {
+            if (DirHasGguf(full)) { found = true; break; }
+        }
+        else
+        {
+            const size_t dot = name.find_last_of(L'.');
+            if (dot != std::wstring::npos && _wcsicmp(name.c_str() + dot, L".gguf") == 0)
+            {
+                found = true;
+                break;
+            }
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return found;
+}
+
+// 更新安装清理旧目录：保留 resources\models（以及旧布局的顶层 models）里的模型文件，
+// 其余旧程序文件/DLL/运行库全部清掉，再解包新版本。
+bool RemoveTreeExceptModels(const std::wstring& dir)
+{
+    if (!DirExists(dir)) return true;
+    bool ok = true;
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(Join(dir, L"*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do {
+            const std::wstring name = fd.cFileName;
+            if (name == L"." || name == L"..") continue;
+            const std::wstring full = Join(dir, name);
+            const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (isDir && _wcsicmp(name.c_str(), L"models") == 0) continue;
+            if (isDir && _wcsicmp(name.c_str(), L"resources") == 0)
+            {
+                WIN32_FIND_DATAW fd2 = {};
+                HANDLE h2 = FindFirstFileW(Join(full, L"*").c_str(), &fd2);
+                if (h2 != INVALID_HANDLE_VALUE)
+                {
+                    do {
+                        const std::wstring n2 = fd2.cFileName;
+                        if (n2 == L"." || n2 == L"..") continue;
+                        if ((fd2.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                            _wcsicmp(n2.c_str(), L"models") == 0)
+                            continue;
+                        const std::wstring f2 = Join(full, n2);
+                        if (fd2.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                        {
+                            if (!RemoveTree(f2)) ok = false;
+                        }
+                        else
+                        {
+                            SetFileAttributesW(f2.c_str(), FILE_ATTRIBUTE_NORMAL);
+                            if (!DeleteFileW(f2.c_str())) ok = false;
+                        }
+                    } while (FindNextFileW(h2, &fd2));
+                    FindClose(h2);
+                }
+                continue;
+            }
+            if (isDir)
+            {
+                if (!RemoveTree(full)) ok = false;
+            }
+            else
+            {
+                SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
+                if (!DeleteFileW(full.c_str())) ok = false;
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return ok;
+}
+
+bool RemoveTreeExceptModelsRetry(const std::wstring& dir, int attempts = 20)
+{
+    for (int i = 0; i < attempts; ++i)
+    {
+        if (RemoveTreeExceptModels(dir)) return true;
+        Sleep(250);
+    }
+    return false;
+}
+
 // 覆盖安装时先结束正在运行的旧版本，否则 exe/dll 被占用写不进去
 void KillRunningApp()
 {
@@ -282,7 +405,9 @@ bool ExtractPayload(const std::wstring& payloadPath,
     *totalBytes = total;
 
     char magic[16] = {};
-    if (!ReadExact(f, magic, 16) || memcmp(magic, kPayloadMagic, 16) != 0)
+    if (!ReadExact(f, magic, 16) ||
+        (memcmp(magic, kPayloadMagic, 16) != 0 &&
+         memcmp(magic, kPayloadMagicUpdate, 16) != 0))
     {
         CloseHandle(f);
         *error = L"安装数据 payload.dat 已损坏（文件头不正确）。";
@@ -611,7 +736,7 @@ int  g_shortcutFailures = 0;
 bool g_certInstalled    = false;
 std::wstring g_certDetail;
 
-bool DoInstall(const InstallOptions& opt, ProgressFn progress, std::wstring* error)
+bool DoInstall(InstallOptions& opt, ProgressFn progress, std::wstring* error)
 {
     Log(L"DoInstall: 开始，目标目录 = " + opt.installDir);
 
@@ -625,30 +750,78 @@ bool DoInstall(const InstallOptions& opt, ProgressFn progress, std::wstring* err
         return false;
     }
 
-    if (progress) progress(0, L"准备安装…");
+    bool isUpdate = false;
+    if (!ReadPayloadKind(payload, &isUpdate, error)) return false;
+    Log(std::wstring(L"DoInstall: 包类型 = ") +
+        (isUpdate ? L"更新包（不带模型，保留旧模型）" : L"完整安装包"));
+
+    if (progress) progress(0, isUpdate ? L"准备更新…" : L"准备安装…");
 
     KillRunningApp();
 
-    // 换目录安装时清掉旧版本；同目录覆盖安装则先清空旧文件
     std::wstring oldDir;
-    if (RegReadString(HKEY_CURRENT_USER, kUninstallKey, L"InstallLocation", &oldDir) &&
-        !oldDir.empty() && _wcsicmp(oldDir.c_str(), opt.installDir.c_str()) != 0)
+    const bool hasOldReg = RegReadString(HKEY_CURRENT_USER, kUninstallKey,
+                                         L"InstallLocation", &oldDir) && !oldDir.empty();
+
+    if (isUpdate)
     {
-        if (progress) progress(0, L"清理旧版本…");
-        RemoveTreeRetry(oldDir);
-    }
-    // 目录里已有新版或旧版 exe 都算「已安装」（旧版本装的是 Civra.exe）
-    if (DirExists(Join(opt.installDir, kAppExe)) ||
-        DirExists(Join(opt.installDir, kLegacyAppExe)))
-    {
-        if (progress) progress(0, L"清理旧版本…");
-        Log(L"DoInstall: 覆盖安装，清理旧目录");
-        if (!RemoveTreeRetry(opt.installDir))
+        // 更新包不带模型：优先覆盖注册表记录的原安装目录，安装时保留旧模型
+        if (hasOldReg && DirExists(oldDir) &&
+            (DirExists(Join(oldDir, kAppExe)) || DirExists(Join(oldDir, kLegacyAppExe))) &&
+            _wcsicmp(oldDir.c_str(), opt.installDir.c_str()) != 0)
         {
-            Log(L"DoInstall: 旧目录清理失败");
+            Log(L"DoInstall: 更新包改用旧安装目录 " + oldDir);
+            opt.installDir = oldDir;
+        }
+        const bool targetInstalled =
+            DirExists(Join(opt.installDir, kAppExe)) ||
+            DirExists(Join(opt.installDir, kLegacyAppExe));
+        if (!targetInstalled)
+        {
+            Log(L"DoInstall: 更新包目标目录没有旧版本");
+            *error = L"这个安装包是更新包（不含识别模型），只能用于更新已安装的旧版本。\r\n\r\n"
+                     L"目标目录里没有找到旧版本的 Civra Pro，全新安装请使用完整安装包。";
+            return false;
+        }
+        if (!DirHasGguf(Join(opt.installDir, L"resources\\models")) &&
+            !DirHasGguf(Join(opt.installDir, L"models")))
+        {
+            Log(L"DoInstall: 更新包目标目录没有模型文件");
+            *error = L"这个更新包不含识别模型，但目标目录里也没有找到旧版本的模型文件。\r\n\r\n"
+                     L"请改用完整安装包重新安装。";
+            return false;
+        }
+        if (progress) progress(0, L"清理旧版本（保留模型）…");
+        Log(L"DoInstall: 更新安装，清理旧程序文件并保留 resources\\models");
+        if (!RemoveTreeExceptModelsRetry(opt.installDir))
+        {
+            Log(L"DoInstall: 更新清理失败");
             *error = L"无法覆盖旧的安装目录（文件仍被占用）：\r\n" + opt.installDir +
                      L"\r\n\r\n请关闭所有 Civra Pro 窗口后重试。";
             return false;
+        }
+    }
+    else
+    {
+        // 完整安装包：换目录安装时清掉旧版本；同目录覆盖安装则先清空旧目录
+        if (hasOldReg && _wcsicmp(oldDir.c_str(), opt.installDir.c_str()) != 0)
+        {
+            if (progress) progress(0, L"清理旧版本…");
+            RemoveTreeRetry(oldDir);
+        }
+        // 目录里已有新版或旧版 exe 都算「已安装」（旧版本装的是 Civra.exe）
+        if (DirExists(Join(opt.installDir, kAppExe)) ||
+            DirExists(Join(opt.installDir, kLegacyAppExe)))
+        {
+            if (progress) progress(0, L"清理旧版本…");
+            Log(L"DoInstall: 覆盖安装，清理旧目录");
+            if (!RemoveTreeRetry(opt.installDir))
+            {
+                Log(L"DoInstall: 旧目录清理失败");
+                *error = L"无法覆盖旧的安装目录（文件仍被占用）：\r\n" + opt.installDir +
+                         L"\r\n\r\n请关闭所有 Civra Pro 窗口后重试。";
+                return false;
+            }
         }
     }
 

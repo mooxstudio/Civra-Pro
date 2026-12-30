@@ -50,6 +50,7 @@ namespace winrt::CivraWinUI::implementation
         void HelpButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void AboutButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void UpdateButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void SponsorLinkButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
 
         void ThemeCombo_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& e);
         void SensitivityCombo_SelectionChanged(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::Controls::SelectionChangedEventArgs const& e);
@@ -63,6 +64,9 @@ namespace winrt::CivraWinUI::implementation
         void ImeEnableToggle_Toggled(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void ImeHotkeyButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void ImeHotkeyResetButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void QuickReplyHotkeyButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void QuickReplyTextBox_TextChanged(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::Controls::TextChangedEventArgs const& e);
+        void QuickReplyResetButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void RootGrid_KeyDown(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
 
         // ---- 后台留存：关闭主界面时收进托盘，服务与识别流程照常运行 ----
@@ -118,6 +122,8 @@ namespace winrt::CivraWinUI::implementation
         void ApplyUiLanguage();
         void RelocalizeLists();
         void ApplyTheme();
+        bool ResolveDarkTheme() const;
+        void OnSystemThemeChanged();
         void ApplyTitleBarColors(bool dark);
         void RefreshThemeCombo();
         void RefreshMicDevices();
@@ -136,12 +142,14 @@ namespace winrt::CivraWinUI::implementation
         void RegisterImeHotkey();
         void UnregisterImeHotkey();
         void UpdateImeHotkeyUi();
+        void UpdateImeQuickReplyUi();
         void SetImeEnabled(bool enabled);
         std::wstring ImeHotkeyText() const;
         static std::wstring HotkeyToText(UINT mods, UINT vk);
         void OnImeHotkeyDown();
         void OnImeHotkeyUp();
         void StartImeRecognition();
+        void CheckImeReady();
         void StopImeRecording();
         void CancelImeRecognition();
         void FinalizeImeRecognition(uint64_t gen, const std::wstring& error);
@@ -152,8 +160,17 @@ namespace winrt::CivraWinUI::implementation
         static LRESULT CALLBACK ImeKeyboardHookProc(int nCode, WPARAM wParam, LPARAM lParam);
         void SendUnicodeText(const std::wstring& text);
         void SendImeConsumedKey();
+        void BeginImeHotkeyCapture(int slot);
         void EndImeHotkeyCapture();
         void OnImeHotkeyCaptured(UINT vk, UINT mods);
+        void LoadSponsorImage();
+        void ShowImeHotkeyCaptureError(const wchar_t* msg);
+        void OnImeQuickReplyHotkey(int index);
+        void ReleaseImeModifiersForInjection();
+        void ResetQuickReplyDefaults();
+        int QuickReplyIndexFromSender(winrt::Windows::Foundation::IInspectable const& sender);
+        winrt::Microsoft::UI::Xaml::Controls::Button QuickReplyHotkeyButtonAt(int index);
+        winrt::Microsoft::UI::Xaml::Controls::TextBox QuickReplyTextBoxAt(int index);
 
         // ---- 路径/模型 ----
         std::wstring FindProjectRoot();
@@ -166,6 +183,10 @@ namespace winrt::CivraWinUI::implementation
         void ScanModelFiles();
         void CreateStopFile();
 
+        // ---- 赞助页 ----
+        bool sponsorImageLoading_ = false;
+        bool sponsorImageLoaded_ = false;
+
         // ---- 联网版本校验（后台线程，失败即忽略）----
         void StartUpdateCheck(bool manual);
         void OnUpdateChecked(bool manual, bool reachable, int httpStatus,
@@ -177,6 +198,9 @@ namespace winrt::CivraWinUI::implementation
         Microsoft::UI::Dispatching::DispatcherQueue dispatcher_{ nullptr };
 
         // ---- 后台留存（托盘）----
+        winrt::event_token themeChangedToken_{};   // RootGrid.ActualThemeChanged 订阅令牌
+        bool themeChangedHooked_ = false;
+        int titleBarDark_ = -1;            // 最近一次写入标题栏的深浅色（-1 未写入）
         HWND hwnd_ = nullptr;              // 主窗口句柄（托盘消息目标 / 显隐控制）
         WNDPROC origWndProc_ = nullptr;    // 子类化前的窗口过程
         civra::TrayIcon tray_;
@@ -203,6 +227,7 @@ namespace winrt::CivraWinUI::implementation
         int themeMode_ = 0;           // 0=跟随系统 1=亮 2=暗
         int uiLang_ = 0;              // 0=zh-CN 1=en-US
         std::wstring statusZh_;       // 状态栏当前文案的中文原文（切换语言时重新翻译）
+        std::wstring readyStatus_;    // 最近一次 READY 的状态栏文案（模型回载后恢复显示）
         bool useGpu_ = true;
         std::wstring gpuBackend_;     // "AUTO" / "CUDA" / "Vulkan"
         int gpuDeviceIndex_ = -1;     // -1 = 自动
@@ -216,6 +241,8 @@ namespace winrt::CivraWinUI::implementation
         std::atomic<bool> serveReady_{ false };
         std::atomic<bool> serveDead_{ false };
         std::atomic<int> serveMode_{ 0 };   // 0=无 1=麦克风 2=文件
+        bool serveModelLoaded_ = false;      // 服务端模型是否已加载（MODELSTATE loaded）
+        bool serveMicOpen_ = false;          // 服务端麦克风是否已打开（MICSTATE open）
         std::thread worker_;
         bool recognizing_ = false;
         uint64_t micPressTick_ = 0;            // 本次按住的时间点，用于识别重复/残留手势
@@ -224,7 +251,8 @@ namespace winrt::CivraWinUI::implementation
         std::atomic<bool> updateManualWanted_{ false };  // 校验进行中用户又点了「检查更新」，结果要回显
 
         // ---- 侧载输入法状态 ----
-        enum class ImeState { Idle, Recording, Finishing, Ready };
+        // Preparing：已发起识别，等待「模型加载完成 + 麦克风打开」两个信号，浮窗显示加载图标
+        enum class ImeState { Idle, Preparing, Recording, Finishing, Ready };
         ImeState imeState_ = ImeState::Idle;
         civra::ImePopup imePopup_;
         bool imeEnabled_ = true;
@@ -232,7 +260,14 @@ namespace winrt::CivraWinUI::implementation
         UINT imeHotkeyVk_ = 'S';
         bool imeHotkeyRegistered_ = false;
         bool imeHotkeyCapture_ = false;
+        int imeHotkeyCaptureSlot_ = -1;   // 正在捕获的快捷键：0=语音输入，1~5=快捷回复
         bool imeHotkeyHeld_ = false;      // 快捷键当前是否处于按住状态（按住说话）
+
+        static constexpr int kImeQuickReplyCount = 5;
+        std::wstring imeQuickReplies_[kImeQuickReplyCount];
+        UINT imeQuickReplyMods_[kImeQuickReplyCount] = { MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT };
+        UINT imeQuickReplyVk_[kImeQuickReplyCount] = { '1', '2', '3', '4', '5' };
+        bool imeQuickReplyRegistered_[kImeQuickReplyCount] = { false, false, false, false, false };
         std::wstring imeStopFile_;
         std::wstring imeText_;
         std::wstring imePartial_;   // 当前语音段流式识别中的临时文字

@@ -322,7 +322,21 @@ Enter 输入 · Esc 取消=Enter to insert · Esc to cancel
 快捷键注册失败，可能已被其他程序占用，请更换快捷键。=Failed to register the hotkey; it may be in use by another program. Choose another hotkey.
 请按下快捷键...=Press the hotkey...
 快捷键需包含 Ctrl / Alt / Shift / Win 中的至少一个。=The hotkey must include at least one of Ctrl / Alt / Shift / Win.
+快捷回复=Quick replies
+按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。=Press a hotkey (default Alt + 1 to Alt + 5) to type the corresponding quick reply. Click a hotkey button to change its combination, or edit the reply text in the box.
+快捷回复内容=Quick reply text
+该快捷键已被快捷回复占用，请更换快捷键。=This hotkey is already used by a quick reply. Choose another one.
+该快捷键已被语音输入快捷键占用，请更换快捷键。=This hotkey is already used by the voice input hotkey. Choose another one.
+该快捷键已被其他快捷回复占用，请更换快捷键。=This hotkey is already used by another quick reply. Choose another one.
+快捷回复快捷键注册失败，可能已被其他程序占用或与其他快捷键冲突，请更换快捷键。=Failed to register quick reply hotkeys; they may be in use by another program or conflict with another hotkey. Choose different hotkeys.
+
+# ---- 赞助 ----
+赞助=Sponsor
+如果 Civra Pro 为你带来了便利，欢迎通过爱发电支持作者。你的每一份赞助都会用于项目的持续开发与维护。赞助完全自愿，不影响任何功能的使用，感谢你的支持！=If Civra Pro has been helpful to you, please consider supporting the author through Afdian. Every contribution goes toward ongoing development and maintenance. Sponsorship is completely voluntary and does not affect any features. Thank you for your support!
+赞助平台=Sponsor platform
+爱发电：=Afdian:
 语音模型尚未就绪，请稍候再试=Speech model is not ready yet. Please try again shortly.
 当前正在识别，请先结束=Recognition is currently running. Please finish it first.
 无法启动语音识别=Could not start speech recognition
 未识别到内容，请重试=No speech recognized. Please try again.
+模型已待机（需要识别时自动恢复）=Model parked (reloads automatically when needed)

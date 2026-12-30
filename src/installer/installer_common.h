@@ -54,6 +54,9 @@ inline const wchar_t* kDefaultSubDir = L"Programs\\Civra";
 // 直到文件结尾。顺序读取即可，不需要索引表。
 inline const char kPayloadMagic[16] =
     { 'C','I','V','R','A','P','A','Y','L','O','A','D','0','0','0','1' };
+// 更新包（不含识别模型）：安装时保留旧版本的 resources\models，仅替换程序与运行库
+inline const char kPayloadMagicUpdate[16] =
+    { 'C','I','V','R','A','P','A','Y','L','O','A','D','U','0','0','1' };
 
 // ---------------------------------------------------------------- 小工具
 

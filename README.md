@@ -4,6 +4,7 @@
 
 - **GPU 加速**：NVIDIA 可选 CUDA 或 Vulkan，AMD / Intel 使用 Vulkan，无可用显卡自动回退 CPU
 - **显存自适应**：按当前设备空闲显存逐层决定权重放显存还是内存，4GB 显卡可加载 1.7B 级模型
+- **后台模型留存**：检测到游戏/全屏高负载或内存/显存紧张时自动释放模型与显存，空闲时自动回载，识别请求到来时按需无感恢复
 - **完全离线**：识别在本机完成；界面支持简体中文 / English 即时切换
 - **完整安装包**：自带 VC++ 运行库、Windows App SDK 运行时与 CUDA cuBLAS，图形化安装 / 卸载
 
@@ -86,7 +87,7 @@ scripts\package_installer.bat -NoSign         rem 跳过签名
 scripts\package_installer.bat -TestInstall    rem 静默安装 → 检查 → 静默卸载自检
 ```
 
-输出到 `Release\Civra-Setup-<版本>\`：`CivraSetup-<版本>.exe` + `payload.dat` + `README.txt`。
+一次打包同时输出到 `Release\<版本>-full\`（完整包，含模型）与 `Release\<版本>-update\`（更新包，不含 `.gguf` 模型），每个文件夹内含对应的 `CivraSetup-<版本>-full.exe` / `CivraSetup-<版本>-update.exe`、`payload.dat` 和 `README.txt`。更新包覆盖安装时会自动保留旧版本 `resources\models` 中的模型文件。
 `CivraSetup` 与 `CivraUninstall` 需要管理员权限（用于写入代码签名证书与卸载登记）。
 
 ## 代码签名与敏感文件

@@ -10,8 +10,8 @@ rem
 rem  Every argument is forwarded to package_installer.ps1, which does
 rem  the actual work (build, stage payload, compile setup + uninstaller,
 rem  sign, optional silent install/uninstall self-test).
-rem  Output: <project>\Release\Civra-Setup-<version>\
-rem            CivraSetup-<version>.exe  +  payload.dat
+rem  Output: <project>\Release\<version>-full\    (CivraSetup-<version>-full.exe + payload.dat)
+rem          <project>\Release\<version>-update\  (CivraSetup-<version>-update.exe + payload.dat, no models)
 rem ============================================================
 setlocal EnableExtensions
 cd /d "%~dp0"

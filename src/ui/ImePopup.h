@@ -19,6 +19,7 @@ namespace civra
         enum class Mode
         {
             Hidden,
+            Loading,     // 正在等待模型加载/麦克风就绪，显示加载图标
             Recording,   // 正在聆听，实时显示已识别片段
             Finishing,   // 已结束录音，等待识别结果
             Ready,       // 识别完成：按 Enter 或点击文字输入
@@ -37,6 +38,7 @@ namespace civra
         void SetDark(bool dark);
         void SetHotkeyText(const std::wstring& hotkeyText);
 
+        void ShowLoading();
         void ShowRecording(const std::wstring& hotkeyText);
         void UpdateRecordingText(const std::wstring& text);   // 录音/收尾阶段更新已识别文字（流式）
         void SetFinishing(const std::wstring& text);
@@ -58,7 +60,15 @@ namespace civra
         void DrawTextLine(HDC hdc, const std::wstring& text, RECT rc, COLORREF color,
                           HFONT font, UINT format);
         void DrawMicIcon(HDC hdc, const RECT& rc, COLORREF color);
+        void DrawLoadingIcon(HDC hdc, const RECT& rc, COLORREF color);
         void PositionWindow(int w, int h);
+        void StopSpinTimer();
+        // WinUI3 XAML Island 承载原生 ProgressRing（高 DPI 矢量抗锯齿）；不可用时回退 GDI 圆环
+        struct XamlHost;
+        void ShowXamlLoading(const RECT& box, int dpi);
+        void HideXamlLoading();
+        void DestroyXamlLoading();
+        bool XamlLoadingReady() const;
 
         HWND hwnd_ = nullptr;
         Mode mode_ = Mode::Hidden;
@@ -70,6 +80,8 @@ namespace civra
         bool trackingMouse_ = false;
         RECT candidateRect_{};
         UINT_PTR hideTimer_ = 0;
+        int loadingAngle_ = 0;
         int dpi_ = 96;
+        XamlHost* xamlHost_ = nullptr;
     };
 }

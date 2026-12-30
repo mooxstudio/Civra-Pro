@@ -53,10 +53,10 @@ scripts/build.bat  # 产物 build\bin\x64\Release\Civra Pro.exe（GUI + 引擎 +
 
 ### 安装程序打包（scripts/package_installer.bat）
 
-`scripts/package_installer.bat`（内部调用 `scripts/package_installer.ps1`）输出 `Release\Civra-Setup-<版本>\`：
+`scripts/package_installer.bat`（内部调用 `scripts/package_installer.ps1`）一次打包同时输出完整安装包与更新包（输出文件夹直接使用版本号 + 后缀）：
 
 ```powershell
-scripts/package_installer.bat                 # 构建 + 生成安装程序 + 签名
+scripts/package_installer.bat                 # 构建 + 同时生成完整包与更新包 + 签名
 scripts/package_installer.bat -SkipBuild      # 用现成产物
 scripts/package_installer.bat -NoSign         # 跳过签名
 scripts/package_installer.bat -TestInstall    # 打完包后静默安装 → 检查 → 静默卸载自检
@@ -64,9 +64,13 @@ scripts/package_installer.bat -TestInstall    # 打完包后静默安装 → 检
 
 | 产物 | 说明 |
 | --- | --- |
-| `CivraSetup-<版本>.exe` | 图形安装程序，同时支持 `/S [/D=路径]` 静默安装；内嵌卸载程序，内嵌代码签名证书；需要管理员权限（会弹 UAC） |
-| `payload.dat` | 安装数据（与 setup 同目录，缺一不可），`CivraSetup.exe` 解包到安装目录 |
-| `README.txt` | 给最终用户的安装/卸载说明 |
+| `Release\<版本>-full\` | 完整安装包目录：`CivraSetup-<版本>-full.exe` + `payload.dat` + `README.txt`，包含 0.6B 模型与 VAD |
+| `Release\<版本>-update\` | 更新包目录：`CivraSetup-<版本>-update.exe` + `payload.dat` + `README.txt`，不含 `.gguf` 模型，仅用于覆盖更新已安装的旧版本 |
+| `CivraSetup-*.exe` | 图形安装程序，同时支持 `/S [/D=路径]` 静默安装；内嵌卸载程序，内嵌代码签名证书；需要管理员权限（会弹 UAC） |
+| `payload.dat` | 安装数据（与 setup 同目录，缺一不可），`CivraSetup.exe` 解包到安装目录；文件头区分完整包（`CIVRAPAYLOAD0001`）与更新包（`CIVRAPAYLOADU001`） |
+| `README.txt` | 给最终用户的安装/卸载说明（完整包与更新包内容不同） |
+
+更新包安装行为：安装程序检测到更新包文件头后，会优先定位注册表记录的原安装目录，仅清理旧程序文件并保留 `resources\models` 中的模型（含 VAD），再解包新的程序/运行库；若目标目录没有旧版本或缺少模型文件，会提示改用完整安装包。完整包仍按原有逻辑全量覆盖。
 
 安装效果：
 
@@ -370,13 +374,14 @@ set FORCE=1 && scripts/sign.bat "安装目录\Civra Pro.exe"
 | `recognize_gui.cpp` | Win32 界面、消息循环、服务生命周期 |
 | `asr_engine.*` | llama.cpp + mtmd 封装：设备枚举与显存预算、GGUF 逐层布局解析、模型加载（解码器 + 音频编码器）、推理、ffmpeg 解码 |
 | `asr_silero.*` | Silero VAD v5 的 ggml 实现（STFT → 4×Conv1D → LSTM → Conv1D），纯 CPU 单帧推理 |
-| `asr_service.*` | 进程内服务线程 + 行协议（等价的“子进程”协议） |
+| `asr_service.*` | 进程内服务线程 + 行协议（等价的“子进程”协议）；后台模型留存策略的释放/回载执行 |
+| `asr_resource_monitor.*` | 后台资源监控：系统内存、DXGI 显存预算、全屏高负载与用户空闲采样及阈值判定 |
 | `asr_mic.*` | WASAPI 共享模式采集 + 16kHz 单声道重采样 |
 | `asr_vad.*` | 能量 VAD 分段器（双阈值滞回 + 预卷 + 停顿/超长/自锁三种收尾），与采集解耦，可离线回放 |
 | `i18n.*` | 界面多语言：加载 `locales\*.txt` 词条库、按中文原文查表（含拼接文本的片段替换） |
 | `startup_reg.*` | 开机自启动：读写 `HKCU\...\Run` 的 `Civra Pro` 值，并同步 `StartupApproved\Run` 的禁用标记（与系统「启动应用」双向一致） |
 | `scripts/build.bat` / `scripts/build.bat` | 构建（MSVC）；链接成功后调用 `scripts/sign.bat` 签名 |
-| `scripts/package_installer.bat` | 安装程序打包：暂存 → 生成 `payload.dat` → 编译卸载程序/安装程序 → 签名 → 输出 `Release\Civra-Setup-<版本>\` |
+| `scripts/package_installer.bat` | 安装程序打包：暂存 → 同时生成完整包/更新包 `payload.dat` → 编译卸载程序/安装程序 → 签名 → 输出 `Release\<版本>-full\` 与 `Release\<版本>-update\` |
 | `src\installer\` | `CivraSetup.cpp`（安装程序，内嵌卸载程序资源）、`CivraUninstaller.cpp`（独立卸载程序）、共享的 `installer_common.h` |
 | `scripts/sign.bat` | Authenticode 签名：发现 `certificate.pfx`、取密码、找 `signtool.exe`、加时间戳、回报状态 |
 | `certs\` | 自签名签名证书（`certificate.pfx` 等）、BJCA 中间 CA 链（`BJCA_Code_Signing_CA5_G2.crt`）、`trust-cert.bat`（在目标机安装自签名信任） |
@@ -414,6 +419,54 @@ set FORCE=1 && scripts/sign.bat "安装目录\Civra Pro.exe"
 | 输入 | `MICDEV\t<设备索引>` | 只约定下次使用的设备，不打开设备（`-2` 关闭、`-1` 默认设备） |
 | 输入 | `MICWARM\t<设备索引>` | 悬停预热：打开设备但不识别，抵消 WASAPI 打开耗时 |
 | 输入 | `QUIT` | 退出服务线程 |
+
+## 后台模型留存（高负载自动释放 / 空闲自动回载）
+
+启动预加载后模型默认常驻显存/内存；为避免后台常驻影响游戏等重负载程序，服务线程按资源监控策略在需要时释放模型、空闲时再自动回载，识别行为与界面协议保持兼容。
+
+### 资源监控方式（`src/core/asr_resource_monitor.*`）
+
+每 1500 ms 采样一次，只做只读的系统查询，不安装驱动、不注入进程、不依赖第三方组件：
+
+| 信号 | 接口 | 用途 |
+| --- | --- | --- |
+| 系统内存 | `GlobalMemoryStatusEx`（物理内存总量 / 可用量） | 计算内存占用率 `(total-avail)/total` |
+| 显存压力 | DXGI `IDXGIAdapter3::QueryVideoMemoryInfo`（`DXGI_MEMORY_SEGMENT_GROUP_LOCAL`） | 取当前预算最大的一块独显（专用显存 ≥ 512 MiB），得到本进程显存预算与占用，计算 `预算/独显总量` 与 `占用/预算`；其它程序（游戏）大量占显存时系统会压缩本进程预算 |
+| 高负载/游戏场景 | `SHQueryUserNotificationState` | 独占全屏 3D（`QUNS_RUNNING_D3D_FULL_SCREEN`）、全屏应用（`QUNS_BUSY`）、演示模式（`QUNS_PRESENTATION_MODE`）视为高负载场景 |
+| 前台/后台 | `GetForegroundWindow` + `GetWindowThreadProcessId` | 前台顶层窗口属于本进程时视为「软件处于前台」：前台期间禁止模型进入待机，回到前台立即回载模型以保证响应速度 |
+| 用户空闲 | `GetLastInputInfo`（无符号 tick 差值处理回绕） | 距最后一次键盘/鼠标输入的秒数，用于判断「电脑空闲」 |
+
+采样失败或没有独显（纯核显/CPU 推理）时对应信号视为无压力，只依靠其余可用信号判断，不会误释放。
+
+### 触发条件与阈值
+
+| 场景 | 触发条件（需连续采样确认） | 恢复条件 |
+| --- | --- | --- |
+| 游戏/全屏高负载 | 连续 2 次采样（约 3 s）处于独占全屏 3D / 全屏应用 / 演示模式 | 退出全屏后重新进入空闲判定 |
+| 系统内存紧张 | 连续 2 次采样内存占用率 ≥ 90% | 占用率 ≤ 80% 且可用物理内存 ≥ 1 GiB |
+| 显存紧张 | 连续 2 次采样本进程 Local 预算 ≤ 独显专用显存的 55%；或预算被压缩（< 80%）且本进程占用 ≥ 预算 95% | 预算 ≥ 独显专用显存的 70%，且占用回落到预算 90% 以下（预算未压缩时） |
+| 空闲回载 | 模型处于已释放状态，无压力状态连续 3 次采样（约 4.5 s），且距最后一次键鼠输入 ≥ 30 s | 自动回载模型并预热 |
+
+- **前台优先**：本进程主窗口处于系统前台时，无论资源压力是否满足，`ShouldPark` 一律返回 false（服务端释放前还会实时复查一次前台归属），保证前台识别响应速度；若模型此前在后台已被释放，切回前台后下一次采样（≤1.5 s）即立即回载，不受空闲时长与卸载冷却限制（仅受加载失败后的 30 s 退避限制）。
+- **后台释放**：只有软件处于后台时才允许按上面的阈值释放模型；后台空闲回载仍沿用「无压力连续 3 次 + 空闲 ≥ 30 s + 10 s 冷却」的保守策略。
+- 触发采用「连续 2 次确认」防抖，恢复采用「连续 3 次 + 迟滞阈值」，避免临界波动导致反复加载/卸载。
+- 卸载后至少冷却 10 s 才允许自动回载；自动回载失败则退避 30 s 再试，期间识别请求仍可按需回载。
+- 默认阈值可通过环境变量调整：`CIVRA_MODEL_PARK=0` 完全关闭自动释放/回载（退回旧版常驻行为）；`CIVRA_MODEL_IDLE_RELOAD_SEC=<秒>` 调整空闲回载所需空闲时长（默认 30，最小 5）。
+
+### 释放与回载的执行时机
+
+- **自动释放**：仅在服务线程空闲循环里执行，且要求同时满足「当前没有麦克风会话（`micActive` 为假）、识别队列为空（`jobPending == 0`）、没有待处理命令」。识别进行中/有排队语音段时绝不释放，避免打断现有识别流程。释放前加 `g_engineMtx` 串行化，调用 `g_engine.Unload()` 释放解码器、音频编码器、KV/计算图与 Silero VAD，随后用 `SetProcessWorkingSetSize(-1,-1)` 让系统立即回收工作集，并顺手关闭保活中的麦克风设备。
+- **空闲自动回载**：模型处于释放态且满足恢复条件时，在服务线程空闲循环里按启动时保存的 `EngineConfig` 重新 `Load`，重新应用当前灵敏度/语种设置，并执行与启动流程一致的 1 s 静音预热（普通推理 + VAD 复核）。
+- **按需回载（无感兼容）**：模型处于释放态时收到 `FILE` / `MIC` 命令，或悬停预热 `MICWARM`，会先用同一份配置回载模型再执行原流程；若当前资源仍不足以加载，由引擎既有的逐级降档/回退 CPU 逻辑兜底，失败则沿用原有 `ERROR` + `END` 协议返回，界面不会卡死。`MICWARM` 回载失败后 5 s 内不重复尝试，避免悬停反复触发重试。
+
+### 与现有功能/服务的兼容性保障
+
+- **协议兼容**：原 `FILE` / `MIC` / `MICDEV` / `MICWARM` / `QUIT` 命令与 `STATUS` / `READY` / `PARTIAL` / `RESULT` / `ERROR` / `END` 行协议完全不变；仅新增 `MODELSTATE\tparked|loading|loaded` 通知行。界面只在该行到达且处于空闲态时更新状态栏（待机提示 / 恢复原就绪文案），旧界面/未知行自动忽略。`MICSTATE\topen|closed` 由调试行升级为界面判断麦克风就绪的依据（复用已打开设备时也会补发一条 `open`，耗时 0）。
+- **输入法加载态**：后台按 Alt+S 时输入法不再直接显示麦克风图标，而是先进入 `ImeState::Preparing` 并显示加载中图标（`ImePopup::Mode::Loading`）。加载图标由 WinUI3 原生 `ProgressRing` 绘制：`ImePopup` 在 Loading 模式下通过 `DesktopWindowXamlSource`（XAML Island）在弹窗图标区域托管 `ProgressRing`，按显示器 DPI 矢量抗锯齿渲染并带原生旋转动画，不抢焦点；若 XAML Island 初始化或显示失败则自动回退到原有 GDI 抗锯齿圆环，保证输入法流程不受影响。界面同时追踪服务端 `READY`/`MODELSTATE loaded`（模型已加载）与 `MICSTATE open`（麦克风已打开）；只有两者都满足才调用 `CheckImeReady` 切换到录音态和麦克风图标。准备期间松开快捷键会取消本次会话并复用原有 `ERROR` + `END` 回收路径，不改变选中文字提交/取消逻辑。
+- **引擎复用**：不改 `AsrEngine` 的加载、显存规划与降级重试逻辑；回载复用启动时解析后的配置（后端、设备、线程、显存预算、层数上限），灵敏度/语种在每次 `Load` 后重新下发，`SetSensitivity` / `SetLanguage` 在模型待机时仍只写原子值、下一次回载自动生效。
+- **并发安全**：所有 `g_engine` 操作（加载、卸载、转写、设置）都由 `g_engineMtx` 串行化；自动释放只发生在服务主循环且确认无在途识别，工作线程已持有同一把锁，不存在边推理边卸载的竞争。
+- **服务生命周期**：`AsrServiceStart` / `AsrServiceStop` / 更换模型 / 切换 GPU 等仍走原有「停线程 → 重建服务」流程；退出时确保释放模型。`g_modelLoaded` 在每次服务结束时复位，不会把旧状态带到新服务。
+- **故障兜底**：回载失败保留待机状态并按 30 s 退避重试；可随时用 `CIVRA_MODEL_PARK=0` 关闭整个优化恢复旧行为。调试可设 `CIVRA_ENGINE_LOG=1` 或查看 DebugView 中的 `Civra model park/resume trigger` 日志。
 
 ## 多语言识别
 

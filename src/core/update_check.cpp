@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <cwctype>
 #include <vector>
 
 #pragma comment(lib, "winhttp.lib")
@@ -51,9 +52,64 @@ bool DigitRun(const std::wstring& s, size_t* i, int* out)
     return true;
 }
 
+bool MatchStageWord(const std::wstring& word, ReleaseStage* stage)
+{
+    if (word == L"alpha") { *stage = ReleaseStage::Alpha; return true; }
+    if (word == L"beta")  { *stage = ReleaseStage::Beta;  return true; }
+    if (word == L"rc")    { *stage = ReleaseStage::RC;    return true; }
+    return false;
+}
+
+bool IsStageSeparator(wchar_t c)
+{
+    return c == L'-' || c == L'_' || c == L'.' || c == L' ' || c == L'\t';
+}
+
+// 从 start 起解析阶段后缀（-beta1 / Beta1 / rc2 等），无阶段时返回 false。
+bool ParseStageSuffix(const std::wstring& s, size_t start, ReleaseStage* stage, int* number, size_t* end)
+{
+    size_t i = start;
+    while (i < s.size() && IsStageSeparator(s[i])) ++i;
+    if (i >= s.size()) return false;
+
+    const size_t wordStart = i;
+    while (i < s.size() && std::iswalpha(s[i])) ++i;
+    if (i == wordStart) return false;
+
+    std::wstring word;
+    for (size_t k = wordStart; k < i; ++k)
+        word.push_back((wchar_t)std::towlower(s[k]));
+    ReleaseStage st;
+    if (!MatchStageWord(word, &st)) return false;
+
+    size_t j = i;
+    while (j < s.size() && IsStageSeparator(s[j])) ++j;
+    int num = 0;
+    if (j < s.size() && s[j] >= L'0' && s[j] <= L'9')
+    {
+        long v = 0;
+        while (j < s.size() && s[j] >= L'0' && s[j] <= L'9')
+        {
+            v = v * 10 + (s[j] - L'0');
+            if (v > 999999) v = 999999;
+            ++j;
+        }
+        num = (int)v;
+    }
+    else
+    {
+        j = i;  // 没有阶段编号时不要吞掉后面的分隔符
+    }
+    if (stage) *stage = st;
+    if (number) *number = num;
+    if (end) *end = j;
+    return true;
+}
+
 }  // namespace
 
-bool ParseVersion(const std::wstring& text, int* major, int* minor, int* patch)
+bool ParseVersion(const std::wstring& text, int* major, int* minor, int* patch,
+                  ReleaseStage* stage, int* stageNumber)
 {
     int m = 0, n = 0, p = 0;
     size_t i = 0;
@@ -70,9 +126,23 @@ bool ParseVersion(const std::wstring& text, int* major, int* minor, int* patch)
         ++i;
         if (!DigitRun(text, &i, &p)) p = 0;
     }
+
+    ReleaseStage st = ReleaseStage::Release;
+    int stNum = 0;
+    size_t end = i;
+    ReleaseStage parsedStage;
+    int parsedNum = 0;
+    if (ParseStageSuffix(text, i, &parsedStage, &parsedNum, &end))
+    {
+        st = parsedStage;
+        stNum = parsedNum;
+    }
+
     if (major) *major = m;
     if (minor) *minor = n;
     if (patch) *patch = p;
+    if (stage) *stage = st;
+    if (stageNumber) *stageNumber = stNum;
     return true;
 }
 
@@ -106,9 +176,46 @@ bool ParseProVersion(const std::string& body, std::wstring* outVersion)
 
     const size_t start = i;
     while (i < limit && ((body[i] >= '0' && body[i] <= '9') || body[i] == '.')) ++i;
+    while (i > start && body[i - 1] == '.') --i;
+    if (i == start) return false;
+
+    // 追加阶段后缀（-beta1 / " Beta1" / rc2 等）。只接受已知阶段关键字，
+    // 避免把引号、换行或正文里其它单词当成版本号的一部分。
+    auto isAlpha = [](char c)
+    {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    };
+    auto isSep = [](char c)
+    {
+        return c == '-' || c == '_' || c == '.' || c == ' ' || c == '\t';
+    };
+    size_t j = i;
+    while (j < limit && isSep(body[j])) ++j;
+    if (j < limit && isAlpha(body[j]))
+    {
+        const size_t wordStart = j;
+        while (j < limit && isAlpha(body[j])) ++j;
+        std::string word;
+        for (size_t k = wordStart; k < j; ++k)
+            word.push_back((char)std::tolower((unsigned char)body[k]));
+        if (word == "alpha" || word == "beta" || word == "rc")
+        {
+            size_t k = j;
+            while (k < limit && isSep(body[k])) ++k;
+            if (k < limit && body[k] >= '0' && body[k] <= '9')
+            {
+                while (k < limit && body[k] >= '0' && body[k] <= '9') ++k;
+                i = k;
+            }
+            else
+            {
+                i = j;  // 没有阶段编号时保留阶段名本身
+            }
+        }
+    }
+    if (i == start) return false;
+
     std::string num = body.substr(start, i - start);
-    while (!num.empty() && num.back() == '.') num.pop_back();
-    if (num.empty()) return false;
 
     // 版本号是纯 ASCII，直接按字节展开成宽字符
     const std::wstring wide(num.begin(), num.end());
@@ -215,17 +322,28 @@ RemoteVersion Check(const std::wstring& url, int timeoutMs)
     std::string body;
     if (!FetchText(url, timeoutMs, &body)) return r;
     if (!ParseProVersion(body, &r.text)) return r;
-    if (!ParseVersion(r.text, &r.major, &r.minor, &r.patch)) return r;
+    if (!ParseVersion(r.text, &r.major, &r.minor, &r.patch, &r.stage, &r.stageNumber)) return r;
     r.ok = true;
     return r;
 }
 
-bool IsNewer(const RemoteVersion& remote, int localMajor, int localMinor, int localPatch)
+bool IsNewer(const RemoteVersion& remote, int localMajor, int localMinor, int localPatch,
+             const std::wstring& localStage)
 {
     if (!remote.ok) return false;
     if (remote.major != localMajor) return remote.major > localMajor;
     if (remote.minor != localMinor) return remote.minor > localMinor;
-    return remote.patch > localPatch;
+    if (remote.patch != localPatch) return remote.patch > localPatch;
+
+    // 三段数字相同：比较阶段。本地无阶段（正式版）优先级最高；
+    // 远端无后缀（正式版）因此高于本地 1.0.0 Beta1。
+    ReleaseStage localSt = ReleaseStage::Release;
+    int localNum = 0;
+    if (!localStage.empty())
+        ParseStageSuffix(localStage, 0, &localSt, &localNum, nullptr);
+
+    if (remote.stage != localSt) return (int)remote.stage > (int)localSt;
+    return remote.stageNumber > localNum;
 }
 
 bool OpenUrl(const std::wstring& url)

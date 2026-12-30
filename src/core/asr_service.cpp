@@ -14,6 +14,7 @@
 
 #include "asr_engine.h"
 #include "asr_mic.h"
+#include "asr_resource_monitor.h"
 #include "asr_vad.h"
 
 namespace {
@@ -45,15 +46,75 @@ std::mutex g_engineMtx;
 std::atomic<int> g_sensitivity{1};   // 0=严格 1=标准 2=灵敏；由界面随时修改
 std::atomic<int> g_language{0};      // 0=自动判定，i>=1 为 AsrLanguageTable()[i-1]
 
+// 后台留存：服务启动时解析好的引擎配置（供自动回载/按需回载复用）与模型是否已加载。
+// 所有对 g_engine 的加载/卸载/推理都必须持有 g_engineMtx。
+EngineConfig g_engineCfg;
+std::atomic<bool> g_modelLoaded{false};
+uint64_t g_lastLoadFailMs = 0;       // 仅服务线程读写，用于挂起态自动回载失败后的退避
+
 void Emit(const std::wstring& line) {
     AsrLineCallback cb = g_cb;
     if (cb) cb(line);
+}
+
+uint64_t SteadyNowMs() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// 调用方必须持有 g_engineMtx。把模型从「已释放」状态重新加载并预热，
+// 重新应用当前的灵敏度/语种设置，保证识别行为与卸载前完全一致。
+bool LoadModelLocked(std::wstring* err) {
+    if (g_modelLoaded.load()) return true;
+    if (g_engineCfg.modelPath.empty()) {
+        if (err) *err = L"还没有选择模型，请在「设置 → 更换模型」里选一个 Qwen3-ASR 模型。";
+        return false;
+    }
+    Emit(L"MODELSTATE\tloading");
+    std::wstring loadErr;
+    if (!g_engine.Load(g_engineCfg, &loadErr)) {
+        if (err) *err = loadErr;
+        OutputDebugStringW((L"Civra model reload failed: " + loadErr + L"\n").c_str());
+        return false;
+    }
+    g_engine.SetSensitivity(g_sensitivity.load());
+    g_engine.SetLanguage(g_language.load());
+    {
+        // 与启动流程保持一致的预热：把管线/计算图首次构建成本提前付掉
+        std::vector<float> warm((size_t)kSampleRate, 0.0f);
+        std::wstring werr;
+        g_engine.Transcribe(warm.data(), warm.size(), &werr);
+        g_engine.Transcribe(warm.data(), warm.size(), &werr, true);
+    }
+    g_modelLoaded.store(true);
+    Emit(L"MODELSTATE\tloaded");
+    OutputDebugStringW(L"Civra model reloaded\n");
+    return true;
+}
+
+// 调用方必须持有 g_engineMtx。释放模型并归还显存/内存。
+void UnloadModelLocked() {
+    if (!g_modelLoaded.load()) return;
+    g_engine.Unload();
+    g_modelLoaded.store(false);
+    // 已释放的堆页可能仍留在进程工作集里，让系统立即回收，避免内存读数虚高
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    Emit(L"MODELSTATE\tparked");
+    OutputDebugStringW(L"Civra model parked\n");
 }
 
 bool FileExistsW(const std::wstring& p) {
     if (p.empty()) return false;
     const DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool EnvFlagOff(const wchar_t* name) {
+    wchar_t v[16] = {};
+    if (GetEnvironmentVariableW(name, v, 16) == 0) return false;
+    return _wcsicmp(v, L"0") == 0 || _wcsicmp(v, L"off") == 0 ||
+           _wcsicmp(v, L"false") == 0 || _wcsicmp(v, L"no") == 0;
 }
 
 std::vector<std::wstring> SplitTabs(const std::wstring& s) {
@@ -106,6 +167,15 @@ bool LooksLikeHallucination(const std::wstring& text, double seconds) {
 void HandleFile(const std::wstring& path) {
     // 与麦克风切句串行：同一时刻只有一个识别在跑
     std::lock_guard<std::mutex> engineLock(g_engineMtx);
+    // 模型可能因高负载/资源紧张被自动释放：识别请求到来时按需回载，行为对界面透明
+    if (!g_modelLoaded.load()) {
+        std::wstring lerr;
+        if (!LoadModelLocked(&lerr)) {
+            Emit(L"ERROR\t" + lerr);
+            Emit(L"END");
+            return;
+        }
+    }
     g_engine.SetLanguage(g_language.load());   // 界面上改过语种时以最新为准
     Emit(L"STATUS\t正在解码音频...");
 
@@ -184,6 +254,14 @@ void RecognizeSegment(std::vector<float>* seg, size_t voicedSamples) {
     };
     // 实时链路的输入无法保证是真人说话（键盘、风扇、外放音乐都会触发 VAD），
     // 因此先用 Silero VAD + 置信度复核，只输出可信结果。
+    if (!g_modelLoaded.load()) {
+        std::wstring lerr;
+        if (!LoadModelLocked(&lerr)) {
+            Emit(L"ERROR\t" + lerr);
+            seg->clear();
+            return;
+        }
+    }
     std::wstring text = g_engine.Transcribe(seg->data(), seg->size(), &err, true, onPartial);
     seg->clear();
     auto clearPartial = [&]() {
@@ -207,7 +285,11 @@ void RecognizeSegment(std::vector<float>* seg, size_t voicedSamples) {
 
 // 打开（或复用）录音设备。返回 false 时 current 保持 -2。
 bool OpenMic(MicCapture* mic, int device, int* current) {
-    if (*current == device && mic->Running()) return true;
+    if (*current == device && mic->Running()) {
+        // 复用已打开的保活设备时也补一条 open（耗时 0），让界面能确认麦克风已就绪
+        Emit(L"MICSTATE\topen\t0");
+        return true;
+    }
     mic->Stop();
     *current = -2;
     const auto t0 = std::chrono::steady_clock::now();
@@ -282,6 +364,8 @@ void ServiceMain() {
         g_running.store(false);
         return;
     }
+    g_engineCfg = cfg;   // 记录解析后的完整配置，自动/按需回载时原样复用
+    g_modelLoaded.store(true);
     g_engine.SetSensitivity(g_sensitivity.load());
     g_engine.SetLanguage(g_language.load());
 
@@ -389,6 +473,21 @@ void ServiceMain() {
                        [&] { return jobPending == 0; });
     };
 
+    // ---- 后台模型留存：资源监控策略 ----
+    // 默认开启；CIVRA_MODEL_PARK=0 可完全关闭自动释放/回载（退回旧版常驻行为）。
+    // CIVRA_MODEL_IDLE_RELOAD_SEC 可调整空闲回载所需空闲秒数（默认 30，最小 5）。
+    ModelParkPolicy parkPolicy;
+    parkPolicy.enabled = !EnvFlagOff(L"CIVRA_MODEL_PARK");
+    {
+        wchar_t v[32] = {};
+        if (GetEnvironmentVariableW(L"CIVRA_MODEL_IDLE_RELOAD_SEC", v, 32) > 0) {
+            const int sec = _wtoi(v);
+            if (sec >= 5) parkPolicy.resumeIdleSeconds = (uint64_t)sec;
+        }
+    }
+    ResourceMonitor resourceMonitor(parkPolicy);
+    uint64_t nextResourcePollMs = SteadyNowMs() + 500;
+
     while (!g_stop.load()) {
         // ---- 命令（非阻塞取一条）----
         std::wstring cmd;
@@ -426,6 +525,21 @@ void ServiceMain() {
                 // 预热：把 WASAPI 的打开开销（150ms，进程内首次 400ms+）提前到
                 // 「鼠标移到按钮上」这几百毫秒里，按下那一刻设备已经在采集，
                 // 开头第一个字不会被吞。不开识别，产出的段按待机逻辑丢弃。
+                // 模型处于待机释放态时顺带在悬停阶段回载，抵消加载耗时。
+                if (!g_modelLoaded.load()) {
+                    const uint64_t nowMs = SteadyNowMs();
+                    if (nowMs >= g_lastLoadFailMs + 5000) {
+                        std::lock_guard<std::mutex> lk(g_engineMtx);
+                        if (!g_modelLoaded.load()) {
+                            std::wstring lerr;
+                            if (LoadModelLocked(&lerr)) {
+                                g_lastLoadFailMs = 0;
+                            } else {
+                                g_lastLoadFailMs = SteadyNowMs();
+                            }
+                        }
+                    }
+                }
                 if (!micActive) {
                     int dev = -1;
                     if (!parts[1].empty() && parts[1] != L"-") dev = _wtoi(parts[1].c_str());
@@ -442,6 +556,21 @@ void ServiceMain() {
                 continue;
             }
             if (head == L"MIC" && parts.size() >= 2) {
+                // 待机释放态下按下按钮：先按需回载，失败则按原有 ERROR/END 协议收尾
+                if (!g_modelLoaded.load()) {
+                    std::wstring lerr;
+                    bool ok = false;
+                    {
+                        std::lock_guard<std::mutex> lk(g_engineMtx);
+                        ok = LoadModelLocked(&lerr);
+                        if (ok) g_lastLoadFailMs = 0;
+                    }
+                    if (!ok) {
+                        Emit(L"ERROR\t" + lerr);
+                        Emit(L"END");
+                        continue;
+                    }
+                }
                 int dev = -1;
                 // "-" 表示系统默认设备（界面在拿不到具体索引时会发它）
                 if (!parts[1].empty() && parts[1] != L"-") dev = _wtoi(parts[1].c_str());
@@ -539,6 +668,59 @@ void ServiceMain() {
                 std::chrono::milliseconds(kMicIdleCloseMs)) {
             closeMic();
         }
+
+        // ---- 后台模型留存：资源监控与按策略释放 / 回载 ----
+        const uint64_t nowMs = SteadyNowMs();
+        bool polled = false;
+        if (nowMs >= nextResourcePollMs) {
+            nextResourcePollMs = nowMs + 1500;
+            polled = resourceMonitor.Poll(nowMs);
+        }
+        if (polled && parkPolicy.enabled) {
+            bool cmdsPending = false;
+            {
+                std::lock_guard<std::mutex> lk(g_mtx);
+                cmdsPending = !g_cmds.empty();
+            }
+            bool jobsBusy = false;
+            {
+                std::lock_guard<std::mutex> lk(jobMtx);
+                jobsBusy = (jobPending > 0);
+            }
+            // 识别进行中/有排队命令时绝不释放，避免打断现有识别流程
+            const bool busy = micActive || cmdsPending || jobsBusy;
+
+            if (g_modelLoaded.load()) {
+                std::wstring reason;
+                // 前台期间禁止进入待机；实时再查一次前台归属，避免采样间隙切回前台被误释放
+                if (!busy && !ResourceMonitorIsAppForeground() &&
+                    resourceMonitor.ShouldPark(&reason)) {
+                    std::lock_guard<std::mutex> lk(g_engineMtx);
+                    if (g_modelLoaded.load()) {
+                        UnloadModelLocked();
+                        // 待机时顺手关掉保活中的麦克风，减少后台占用
+                        if (!micActive) closeMic();
+                        resourceMonitor.OnParked(nowMs);
+                        OutputDebugStringW((L"Civra model park trigger: " + reason + L"\n").c_str());
+                    }
+                }
+            } else {
+                std::wstring reason;
+                if (resourceMonitor.ShouldResume(nowMs, &reason)) {
+                    std::lock_guard<std::mutex> lk(g_engineMtx);
+                    if (!g_modelLoaded.load()) {
+                        std::wstring lerr;
+                        if (LoadModelLocked(&lerr)) {
+                            resourceMonitor.OnResumed();
+                            OutputDebugStringW(
+                                (L"Civra model resume trigger: " + reason + L"\n").c_str());
+                        } else {
+                            resourceMonitor.OnResumeFailed(SteadyNowMs());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     closeMic();
@@ -548,6 +730,7 @@ void ServiceMain() {
     }
     jobCv.notify_all();
     if (worker.joinable()) worker.join();   // 让在跑的识别收尾，避免析构时引擎还在用
+    g_modelLoaded.store(false);
     g_engine.Unload();
     g_running.store(false);
 }

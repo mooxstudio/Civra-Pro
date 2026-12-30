@@ -73,7 +73,7 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalLibraryDirectories>$(MSBuildThisFileDirectory)..\..\third_party\llama\lib;$(CUDA_PATH)\lib\x64;$(VULKAN_SDK)\Lib;C:\VulkanSDK\1.4.363.0\Lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>Microsoft.WindowsAppRuntime.lib;user32.lib;gdi32.lib;comctl32.lib;comdlg32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;advapi32.lib;dwmapi.lib;mtmd.lib;llama.lib;ggml.lib;ggml-base.lib;ggml-cpu.lib;ggml-vulkan.lib;vendor-hash.lib;vulkan-1.lib;ggml-cuda.lib;cudart_static.lib;cublas.lib;cublasLt.lib;cuda.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Microsoft.WindowsAppRuntime.lib;user32.lib;gdi32.lib;comctl32.lib;comdlg32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;advapi32.lib;dwmapi.lib;dxgi.lib;mtmd.lib;llama.lib;ggml.lib;ggml-base.lib;ggml-cpu.lib;ggml-vulkan.lib;vendor-hash.lib;vulkan-1.lib;ggml-cuda.lib;cudart_static.lib;cublas.lib;cublasLt.lib;cuda.lib;delayimp.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>cublas64_13.dll;cublasLt64_13.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
@@ -122,6 +122,7 @@
     <ClInclude Include="single_instance.h" />
     <ClInclude Include="..\core\asr_engine.h" />
     <ClInclude Include="..\core\asr_mic.h" />
+    <ClInclude Include="..\core\asr_resource_monitor.h" />
     <ClInclude Include="..\core\asr_service.h" />
     <ClInclude Include="..\core\asr_silero.h" />
     <ClInclude Include="..\core\asr_vad.h" />
@@ -150,6 +151,9 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\core\asr_mic.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="..\core\asr_resource_monitor.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="..\core\asr_service.cpp">

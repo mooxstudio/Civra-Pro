@@ -32,12 +32,20 @@
                         <FontIcon Glyph="&#xE765;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+            </NavigationView.MenuItems>
+
+            <NavigationView.FooterMenuItems>
+                <NavigationViewItem x:Name="NavSponsorItem" Content="赞助" Tag="sponsor">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xEB51;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="NavSettingsItem" Content="设置" Tag="settings">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE713;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
-            </NavigationView.MenuItems>
+            </NavigationView.FooterMenuItems>
 
             <Grid>
                 <!-- ===================== 识别页 ===================== -->
@@ -96,9 +104,59 @@
                         </StackPanel>
 
                         <StackPanel Spacing="8">
+                            <TextBlock x:Name="QuickReplyHeader" Text="快捷回复" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <TextBlock x:Name="QuickReplyHint" Text="按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                            <Grid ColumnSpacing="8" RowSpacing="8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Button x:Name="QuickReplyHotkeyButton1" Grid.Row="0" Grid.Column="0" Content="Alt + 1" MinWidth="140" Tag="0" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox1" Grid.Row="0" Grid.Column="1" Tag="0" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyHotkeyButton2" Grid.Row="1" Grid.Column="0" Content="Alt + 2" MinWidth="140" Tag="1" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox2" Grid.Row="1" Grid.Column="1" Tag="1" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyHotkeyButton3" Grid.Row="2" Grid.Column="0" Content="Alt + 3" MinWidth="140" Tag="2" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox3" Grid.Row="2" Grid.Column="1" Tag="2" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyHotkeyButton4" Grid.Row="3" Grid.Column="0" Content="Alt + 4" MinWidth="140" Tag="3" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox4" Grid.Row="3" Grid.Column="1" Tag="3" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyHotkeyButton5" Grid.Row="4" Grid.Column="0" Content="Alt + 5" MinWidth="140" Tag="4" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox5" Grid.Row="4" Grid.Column="1" Tag="4" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="QuickReplyResetButton" Content="恢复默认" Click="QuickReplyResetButton_Click" />
+                            </StackPanel>
+                            <TextBlock x:Name="QuickReplyStatus" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
                             <TextBlock x:Name="ImeUsageHeader" Text="使用方法" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                             <TextBlock x:Name="ImeUsageHint" Text="1. 按住快捷键并说话进行语音识别，识别内容会实时显示在输入法选择框中。&#x0a;2. 松开快捷键结束录音并等待识别完成。&#x0a;3. 识别完成后按 Enter 或点击选择框中的文字，即可输入到当前光标位置；按 Esc 取消。&#x0a;本功能仅作为当前输入的侧载扩展，不会注册到 Windows 输入法列表。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
                         </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- ===================== 赞助页 ===================== -->
+                <ScrollViewer x:Name="SponsorPanel" Visibility="Collapsed">
+                    <StackPanel Padding="20" Spacing="16" MaxWidth="720" HorizontalAlignment="Left">
+                        <TextBlock x:Name="SponsorTitle" Text="赞助" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <TextBlock x:Name="SponsorIntro" Text="如果 Civra Pro 为你带来了便利，欢迎通过爱发电支持作者。你的每一份赞助都会用于项目的持续开发与维护。赞助完全自愿，不影响任何功能的使用，感谢你的支持！" TextWrapping="Wrap" />
+                        <StackPanel Spacing="8">
+                            <TextBlock x:Name="SponsorPlatformHeader" Text="赞助平台" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                            <StackPanel Orientation="Horizontal" Spacing="2">
+                                <TextBlock x:Name="SponsorPlatformLabel" Text="爱发电：" VerticalAlignment="Center" />
+                                <HyperlinkButton x:Name="SponsorLinkButton" Content="https://ifdian.net/a/mooxstudio" Padding="0" MinHeight="0" MinWidth="0" Click="SponsorLinkButton_Click" />
+                            </StackPanel>
+                        </StackPanel>
+                        <Border HorizontalAlignment="Left" Padding="8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                            <Image x:Name="SponsorImage" MaxWidth="320" Stretch="Uniform" />
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 

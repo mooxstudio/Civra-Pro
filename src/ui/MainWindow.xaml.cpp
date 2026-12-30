@@ -193,6 +193,12 @@ namespace
     const wchar_t* kDownloadDisplay = L"mooxstudio.rth1.xyz/download";
 
     constexpr int kImeHotkeyId = 0x4D49;
+    constexpr int kImeQuickReplyIdBase = 0x4D4A;
+    const wchar_t* const kDefaultQuickReplies[] = {
+        L"好的", L"收到", L"谢谢", L"太棒了", L"在忙，稍后联系"
+    };
+    static_assert(sizeof(kDefaultQuickReplies) / sizeof(kDefaultQuickReplies[0]) == 5,
+                  "quick reply defaults must match MainWindow::kImeQuickReplyCount");
     constexpr UINT kMsgImeCommit = WM_APP + 60;
     constexpr UINT kMsgImeCancel = WM_APP + 61;
     constexpr UINT kMsgImeCaptureKey = WM_APP + 62;
@@ -262,6 +268,20 @@ namespace
         if (r != ERROR_SUCCESS || type != REG_SZ) return L"";
         buf[(sizeof(buf) / sizeof(buf[0])) - 1] = L'\0';
         return std::wstring(buf);
+    }
+
+    bool RegReadStringEx(const wchar_t* name, std::wstring* out)
+    {
+        wchar_t buf[1024] = {};
+        HKEY hk = NULL;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, kRegKey, 0, KEY_READ, &hk) != ERROR_SUCCESS) return false;
+        DWORD size = sizeof(buf), type = 0;
+        LONG r = RegQueryValueExW(hk, name, NULL, &type, (LPBYTE)buf, &size);
+        RegCloseKey(hk);
+        if (r != ERROR_SUCCESS || type != REG_SZ) return false;
+        buf[(sizeof(buf) / sizeof(buf[0])) - 1] = L'\0';
+        if (out) *out = buf;
+        return true;
     }
 
     bool RegWriteString(const wchar_t* name, const std::wstring& val)
@@ -407,6 +427,22 @@ namespace winrt::CivraWinUI::implementation
         s_instance = this;
         dispatcher_ = Microsoft::UI::Dispatching::DispatcherQueue::GetForCurrentThread();
 
+        // 跟随系统主题时，WinUI 会自动切换界面资源的深浅色（RequestedTheme=Default），
+        // 但自定义标题栏颜色不会跟着变。这里监听根元素的 ActualThemeChanged，
+        // 系统深浅色切换后同步重画标题栏（隐藏到托盘期间也能被 WM_SETTINGCHANGE 兜底触发）。
+        if (RootGrid())
+        {
+            try
+            {
+                themeChangedToken_ = RootGrid().ActualThemeChanged(
+                    [this](FrameworkElement const&, IInspectable const&) { OnSystemThemeChanged(); });
+                themeChangedHooked_ = true;
+            }
+            catch (...)
+            {
+            }
+        }
+
         root_ = FindProjectRoot();
 
         std::wstring iconPath = PathJoin(ResourceDir(), L"UI\\LOGO1.ico");
@@ -478,10 +514,7 @@ namespace winrt::CivraWinUI::implementation
 
         // 侧载输入法：点击候选文字与全局热键/键盘钩子
         imePopup_.onCommit = [this]() { CommitImeText(); };
-        {
-            const bool imeDark = (themeMode_ == 0) ? IsSystemDarkTheme() : (themeMode_ == 2);
-            imePopup_.SetDark(imeDark);
-        }
+        imePopup_.SetDark(ResolveDarkTheme());
         if (ImeEnableToggle()) ImeEnableToggle().IsOn(imeEnabled_);
         if (RootGrid())
         {
@@ -508,6 +541,17 @@ namespace winrt::CivraWinUI::implementation
 
     MainWindow::~MainWindow()
     {
+        if (themeChangedHooked_)
+        {
+            try
+            {
+                if (RootGrid()) RootGrid().ActualThemeChanged(themeChangedToken_);
+            }
+            catch (...)
+            {
+            }
+            themeChangedHooked_ = false;
+        }
         // 先停单实例监听，避免销毁过程中再有激活消息投递到窗口
         civra::ShutdownSingleInstance();
         // 先摘托盘图标、还原窗口过程，再停服务：销毁过程中不该再有回调打到半析构的对象上
@@ -544,15 +588,24 @@ namespace winrt::CivraWinUI::implementation
             self->OnImeHotkeyUp();
             return 0;
         }
-        if (msg == WM_HOTKEY && (int)wParam == kImeHotkeyId)
+        if (msg == WM_HOTKEY)
         {
-            // 通常按键已被低级键盘钩子拦截；这里只作为钩子不可用时的兜底
-            if (!self->imeHotkeyHeld_)
+            const int id = (int)wParam;
+            if (id == kImeHotkeyId)
             {
-                self->imeHotkeyHeld_ = true;
-                self->OnImeHotkeyDown();
+                // 通常按键已被低级键盘钩子拦截；这里只作为钩子不可用时的兜底
+                if (!self->imeHotkeyHeld_)
+                {
+                    self->imeHotkeyHeld_ = true;
+                    self->OnImeHotkeyDown();
+                }
+                return 0;
             }
-            return 0;
+            if (id >= kImeQuickReplyIdBase && id < kImeQuickReplyIdBase + MainWindow::kImeQuickReplyCount)
+            {
+                self->OnImeQuickReplyHotkey(id - kImeQuickReplyIdBase);
+                return 0;
+            }
         }
         if (msg == kMsgImeCommit)
         {
@@ -573,6 +626,14 @@ namespace winrt::CivraWinUI::implementation
         {
             self->EndImeHotkeyCapture();
             return 0;
+        }
+
+        // 系统主题/颜色变化：Windows 会向顶层窗口广播 WM_SETTINGCHANGE("ImmersiveColorSet")
+        // 与 WM_THEMECHANGED。即使 ActualThemeChanged 未触发（例如窗口隐藏在托盘），
+        // 这里也主动重读系统深浅色并同步标题栏颜色；消息继续交给原窗口过程处理。
+        if (msg == WM_SETTINGCHANGE || msg == WM_THEMECHANGED)
+        {
+            self->OnSystemThemeChanged();
         }
 
         // 重复启动请求：把已运行实例的主窗口带到前台（若收在托盘里则一并恢复显示）
@@ -639,6 +700,8 @@ namespace winrt::CivraWinUI::implementation
         UiLog(L"tray: show window");
         hiddenToTray_ = false;
         silentStart_ = false;
+        // 托盘隐藏期间系统可能切过主题：恢复显示前再对齐一次（内部有值相等跳过）
+        if (initialized_ && themeMode_ == 0) ApplyTheme();
         ForceForeground(hwnd_);
     }
 
@@ -830,14 +893,91 @@ namespace winrt::CivraWinUI::implementation
         hstring tag = unbox_value_or<hstring>(item.Tag(), hstring{});
         bool recognize = (tag == L"recognize");
         bool ime = (tag == L"ime");
+        bool sponsor = (tag == L"sponsor");
         bool settings = (tag == L"settings");
         if (RecognizePanel()) RecognizePanel().Visibility(recognize ? Visibility::Visible : Visibility::Collapsed);
         if (ImePanel()) ImePanel().Visibility(ime ? Visibility::Visible : Visibility::Collapsed);
+        if (SponsorPanel()) SponsorPanel().Visibility(sponsor ? Visibility::Visible : Visibility::Collapsed);
         if (SettingsPanel()) SettingsPanel().Visibility(settings ? Visibility::Visible : Visibility::Collapsed);
         if (!ime && imeHotkeyCapture_) EndImeHotkeyCapture();
+        if (sponsor) LoadSponsorImage();
         // 每次进设置页都按注册表刷新一次：用户可能刚在 Windows「启动应用」里改过
         if (settings) RefreshAutoStartToggle();
         if (ime) UpdateImeHotkeyUi();
+    }
+
+    void MainWindow::SponsorLinkButton_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        update_check::OpenUrl(L"https://ifdian.net/a/mooxstudio");
+    }
+
+    void MainWindow::LoadSponsorImage()
+    {
+        if (sponsorImageLoaded_ || sponsorImageLoading_) return;
+        const std::wstring path = PathJoin(ResourceDir(), L"UI\\1798525118321.jpg");
+        if (!FileExists(path)) return;
+
+        sponsorImageLoading_ = true;
+        MainWindow* self = this;
+        auto fileOp = Windows::Storage::StorageFile::GetFileFromPathAsync(hstring(path));
+        fileOp.Completed([self](Windows::Foundation::IAsyncOperation<Windows::Storage::StorageFile> const& op,
+                                Windows::Foundation::AsyncStatus status)
+        {
+            if (status != Windows::Foundation::AsyncStatus::Completed)
+            {
+                self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                return;
+            }
+            try
+            {
+                Windows::Storage::StorageFile file = op.GetResults();
+                auto streamOp = file.OpenAsync(Windows::Storage::FileAccessMode::Read);
+                streamOp.Completed([self](Windows::Foundation::IAsyncOperation<Windows::Storage::Streams::IRandomAccessStream> const& op2,
+                                          Windows::Foundation::AsyncStatus st2)
+                {
+                    if (st2 != Windows::Foundation::AsyncStatus::Completed)
+                    {
+                        self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                        return;
+                    }
+                    try
+                    {
+                        auto stream = op2.GetResults();
+                        self->RunOnUi([self, stream]()
+                        {
+                            try
+                            {
+                                auto bitmap = Media::Imaging::BitmapImage();
+                                auto setOp = bitmap.SetSourceAsync(stream);
+                                setOp.Completed([self, bitmap](Windows::Foundation::IAsyncAction const&,
+                                                               Windows::Foundation::AsyncStatus st3)
+                                {
+                                    self->RunOnUi([self, bitmap, st3]()
+                                    {
+                                        self->sponsorImageLoading_ = false;
+                                        if (st3 != Windows::Foundation::AsyncStatus::Completed) return;
+                                        self->sponsorImageLoaded_ = true;
+                                        if (self->SponsorImage()) self->SponsorImage().Source(bitmap);
+                                    });
+                                });
+                            }
+                            catch (...)
+                            {
+                                self->sponsorImageLoading_ = false;
+                            }
+                        });
+                    }
+                    catch (...)
+                    {
+                        self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                    }
+                });
+            }
+            catch (...)
+            {
+                self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+            }
+        });
     }
 
     // ===================== 侧载输入法：设置 / 热键 / 识别流程 =====================
@@ -857,6 +997,29 @@ namespace winrt::CivraWinUI::implementation
         UINT vk = ok ? (UINT)v : (UINT)'S';
         if (vk == 0 || IsModifierVk(vk)) vk = (UINT)'S';
         imeHotkeyVk_ = vk;
+
+        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        {
+            const std::wstring suffix = std::to_wstring(i);
+            const std::wstring textName = L"ImeQuickReplyText" + suffix;
+            std::wstring text;
+            imeQuickReplies_[i] = RegReadStringEx(textName.c_str(), &text)
+                                      ? text : kDefaultQuickReplies[i];
+
+            const std::wstring modsName = L"ImeQuickReplyMods" + suffix;
+            v = RegReadDword(modsName.c_str(), ok);
+            UINT qmods = ok ? (UINT)(v & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN)) : MOD_ALT;
+            if (qmods == 0) qmods = MOD_ALT;
+            imeQuickReplyMods_[i] = qmods;
+
+            const std::wstring vkName = L"ImeQuickReplyVk" + suffix;
+            v = RegReadDword(vkName.c_str(), ok);
+            const UINT defVk = (UINT)('1' + i);
+            UINT qvk = ok ? (UINT)v : defVk;
+            if (qvk == 0 || IsModifierVk(qvk)) qvk = defVk;
+            imeQuickReplyVk_[i] = qvk;
+            imeQuickReplyRegistered_[i] = false;
+        }
     }
 
     void MainWindow::SaveImeSettings()
@@ -864,6 +1027,13 @@ namespace winrt::CivraWinUI::implementation
         RegWriteDword(L"ImeEnabled", imeEnabled_ ? 1u : 0u);
         RegWriteDword(L"ImeHotkeyMods", (DWORD)imeHotkeyMods_);
         RegWriteDword(L"ImeHotkeyVk", (DWORD)imeHotkeyVk_);
+        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        {
+            const std::wstring suffix = std::to_wstring(i);
+            RegWriteString((L"ImeQuickReplyText" + suffix).c_str(), imeQuickReplies_[i]);
+            RegWriteDword((L"ImeQuickReplyMods" + suffix).c_str(), (DWORD)imeQuickReplyMods_[i]);
+            RegWriteDword((L"ImeQuickReplyVk" + suffix).c_str(), (DWORD)imeQuickReplyVk_[i]);
+        }
     }
 
     std::wstring MainWindow::HotkeyToText(UINT mods, UINT vk)
@@ -925,6 +1095,12 @@ namespace winrt::CivraWinUI::implementation
             UnregisterHotKey(hwnd_, kImeHotkeyId);
         imeHotkeyRegistered_ = false;
         imeHotkeyHeld_ = false;
+        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        {
+            if (imeQuickReplyRegistered_[i] && hwnd_)
+                UnregisterHotKey(hwnd_, kImeQuickReplyIdBase + i);
+            imeQuickReplyRegistered_[i] = false;
+        }
     }
 
     void MainWindow::RegisterImeHotkey()
@@ -942,6 +1118,22 @@ namespace winrt::CivraWinUI::implementation
             {
                 UiLog((L"ime: hotkey register failed err=" + std::to_wstring(GetLastError())).c_str());
             }
+
+            for (int i = 0; i < kImeQuickReplyCount; ++i)
+            {
+                if (RegisterHotKey(hwnd_, kImeQuickReplyIdBase + i,
+                                   imeQuickReplyMods_[i] | MOD_NOREPEAT, imeQuickReplyVk_[i]))
+                {
+                    imeQuickReplyRegistered_[i] = true;
+                    UiLog((L"ime: quick reply hotkey registered "
+                           + HotkeyToText(imeQuickReplyMods_[i], imeQuickReplyVk_[i])).c_str());
+                }
+                else
+                {
+                    UiLog((L"ime: quick reply hotkey register failed slot="
+                           + std::to_wstring(i + 1) + L" err=" + std::to_wstring(GetLastError())).c_str());
+                }
+            }
         }
         UpdateImeKeyboardHook();
         UpdateImeHotkeyUi();
@@ -952,7 +1144,7 @@ namespace winrt::CivraWinUI::implementation
         imePopup_.SetHotkeyText(ImeHotkeyText());
         if (ImeHotkeyButton())
         {
-            if (imeHotkeyCapture_)
+            if (imeHotkeyCapture_ && imeHotkeyCaptureSlot_ == 0)
                 ImeHotkeyButton().Content(box_value(hstring(i18n::Tr(L"请按下快捷键..."))));
             else
                 ImeHotkeyButton().Content(box_value(hstring(ImeHotkeyText())));
@@ -967,6 +1159,72 @@ namespace winrt::CivraWinUI::implementation
             else
             {
                 ImeHotkeyStatus().Visibility(Visibility::Collapsed);
+            }
+        }
+        UpdateImeQuickReplyUi();
+    }
+
+    winrt::Microsoft::UI::Xaml::Controls::Button MainWindow::QuickReplyHotkeyButtonAt(int index)
+    {
+        switch (index)
+        {
+        case 0: return QuickReplyHotkeyButton1();
+        case 1: return QuickReplyHotkeyButton2();
+        case 2: return QuickReplyHotkeyButton3();
+        case 3: return QuickReplyHotkeyButton4();
+        case 4: return QuickReplyHotkeyButton5();
+        default: return nullptr;
+        }
+    }
+
+    winrt::Microsoft::UI::Xaml::Controls::TextBox MainWindow::QuickReplyTextBoxAt(int index)
+    {
+        switch (index)
+        {
+        case 0: return QuickReplyTextBox1();
+        case 1: return QuickReplyTextBox2();
+        case 2: return QuickReplyTextBox3();
+        case 3: return QuickReplyTextBox4();
+        case 4: return QuickReplyTextBox5();
+        default: return nullptr;
+        }
+    }
+
+    void MainWindow::UpdateImeQuickReplyUi()
+    {
+        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        {
+            if (auto button = QuickReplyHotkeyButtonAt(i))
+            {
+                if (imeHotkeyCapture_ && imeHotkeyCaptureSlot_ == i + 1)
+                    button.Content(box_value(hstring(i18n::Tr(L"请按下快捷键..."))));
+                else
+                    button.Content(box_value(hstring(HotkeyToText(imeQuickReplyMods_[i], imeQuickReplyVk_[i]))));
+            }
+            if (auto box = QuickReplyTextBoxAt(i))
+            {
+                const std::wstring current = box.Text().c_str();
+                if (current != imeQuickReplies_[i])
+                    box.Text(hstring(imeQuickReplies_[i]));
+            }
+        }
+        if (QuickReplyStatus())
+        {
+            bool failed = false;
+            if (imeEnabled_)
+            {
+                for (int i = 0; i < kImeQuickReplyCount; ++i)
+                    if (!imeQuickReplyRegistered_[i]) { failed = true; break; }
+            }
+            if (failed)
+            {
+                QuickReplyStatus().Text(hstring(i18n::Tr(
+                    L"快捷回复快捷键注册失败，可能已被其他程序占用或与其他快捷键冲突，请更换快捷键。")));
+                QuickReplyStatus().Visibility(Visibility::Visible);
+            }
+            else
+            {
+                QuickReplyStatus().Visibility(Visibility::Collapsed);
             }
         }
     }
@@ -994,10 +1252,7 @@ namespace winrt::CivraWinUI::implementation
     void MainWindow::ImeHotkeyButton_Click(IInspectable const&, RoutedEventArgs const&)
     {
         if (!initialized_) return;
-        imeHotkeyCapture_ = true;
-        if (ImeHotkeyStatus()) ImeHotkeyStatus().Visibility(Visibility::Collapsed);
-        UpdateImeHotkeyUi();
-        UpdateImeKeyboardHook();
+        BeginImeHotkeyCapture(0);
     }
 
     void MainWindow::ImeHotkeyResetButton_Click(IInspectable const&, RoutedEventArgs const&)
@@ -1010,12 +1265,83 @@ namespace winrt::CivraWinUI::implementation
         RegisterImeHotkey();
     }
 
+    int MainWindow::QuickReplyIndexFromSender(IInspectable const& sender)
+    {
+        auto element = sender.try_as<FrameworkElement>();
+        if (!element) return -1;
+        const hstring tag = unbox_value_or<hstring>(element.Tag(), hstring{});
+        if (tag.empty()) return -1;
+        const int index = _wtoi(tag.c_str());
+        return (index >= 0 && index < kImeQuickReplyCount) ? index : -1;
+    }
+
+    void MainWindow::QuickReplyHotkeyButton_Click(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        if (!initialized_) return;
+        const int index = QuickReplyIndexFromSender(sender);
+        if (index < 0) return;
+        BeginImeHotkeyCapture(index + 1);
+    }
+
+    void MainWindow::QuickReplyTextBox_TextChanged(IInspectable const& sender, TextChangedEventArgs const&)
+    {
+        if (!initialized_) return;
+        auto box = sender.try_as<TextBox>();
+        if (!box) return;
+        const int index = QuickReplyIndexFromSender(sender);
+        if (index < 0) return;
+        const std::wstring text = box.Text().c_str();
+        if (imeQuickReplies_[index] == text) return;
+        imeQuickReplies_[index] = text;
+        SaveImeSettings();
+    }
+
+    void MainWindow::QuickReplyResetButton_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!initialized_) return;
+        EndImeHotkeyCapture();
+        ResetQuickReplyDefaults();
+        SaveImeSettings();
+        RegisterImeHotkey();
+    }
+
+    void MainWindow::ResetQuickReplyDefaults()
+    {
+        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        {
+            imeQuickReplies_[i] = kDefaultQuickReplies[i];
+            imeQuickReplyMods_[i] = MOD_ALT;
+            imeQuickReplyVk_[i] = (UINT)('1' + i);
+        }
+    }
+
+    void MainWindow::BeginImeHotkeyCapture(int slot)
+    {
+        imeHotkeyCapture_ = true;
+        imeHotkeyCaptureSlot_ = slot;
+        if (ImeHotkeyStatus()) ImeHotkeyStatus().Visibility(Visibility::Collapsed);
+        if (QuickReplyStatus()) QuickReplyStatus().Visibility(Visibility::Collapsed);
+        UpdateImeHotkeyUi();
+        UpdateImeKeyboardHook();
+    }
+
     void MainWindow::EndImeHotkeyCapture()
     {
         if (!imeHotkeyCapture_) return;
         imeHotkeyCapture_ = false;
+        imeHotkeyCaptureSlot_ = -1;
         UpdateImeHotkeyUi();
         UpdateImeKeyboardHook();
+    }
+
+    void MainWindow::ShowImeHotkeyCaptureError(const wchar_t* msg)
+    {
+        TextBlock target = (imeHotkeyCaptureSlot_ == 0) ? ImeHotkeyStatus() : QuickReplyStatus();
+        if (target)
+        {
+            target.Text(hstring(i18n::Tr(msg)));
+            target.Visibility(Visibility::Visible);
+        }
     }
 
     void MainWindow::OnImeHotkeyCaptured(UINT vk, UINT mods)
@@ -1024,18 +1350,97 @@ namespace winrt::CivraWinUI::implementation
         if (IsModifierVk(vk)) return;
         if (mods == 0)
         {
-            if (ImeHotkeyStatus())
-            {
-                ImeHotkeyStatus().Text(hstring(i18n::Tr(L"快捷键需包含 Ctrl / Alt / Shift / Win 中的至少一个。")));
-                ImeHotkeyStatus().Visibility(Visibility::Visible);
-            }
+            ShowImeHotkeyCaptureError(L"快捷键需包含 Ctrl / Alt / Shift / Win 中的至少一个。");
             return;
         }
-        imeHotkeyMods_ = mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
-        imeHotkeyVk_ = vk;
+        const UINT masked = mods & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+        const int slot = imeHotkeyCaptureSlot_;
+        if (slot == 0)
+        {
+            for (int i = 0; i < kImeQuickReplyCount; ++i)
+            {
+                if (imeQuickReplyMods_[i] == masked && imeQuickReplyVk_[i] == vk)
+                {
+                    ShowImeHotkeyCaptureError(L"该快捷键已被快捷回复占用，请更换快捷键。");
+                    return;
+                }
+            }
+            imeHotkeyMods_ = masked;
+            imeHotkeyVk_ = vk;
+        }
+        else if (slot >= 1 && slot <= kImeQuickReplyCount)
+        {
+            const int index = slot - 1;
+            if (imeHotkeyMods_ == masked && imeHotkeyVk_ == vk)
+            {
+                ShowImeHotkeyCaptureError(L"该快捷键已被语音输入快捷键占用，请更换快捷键。");
+                return;
+            }
+            for (int i = 0; i < kImeQuickReplyCount; ++i)
+            {
+                if (i != index && imeQuickReplyMods_[i] == masked && imeQuickReplyVk_[i] == vk)
+                {
+                    ShowImeHotkeyCaptureError(L"该快捷键已被其他快捷回复占用，请更换快捷键。");
+                    return;
+                }
+            }
+            imeQuickReplyMods_[index] = masked;
+            imeQuickReplyVk_[index] = vk;
+        }
+        else
+        {
+            return;
+        }
         imeHotkeyCapture_ = false;
+        imeHotkeyCaptureSlot_ = -1;
         SaveImeSettings();
         RegisterImeHotkey();
+    }
+
+    void MainWindow::OnImeQuickReplyHotkey(int index)
+    {
+        if (!imeEnabled_ || imeHotkeyCapture_) return;
+        if (index < 0 || index >= kImeQuickReplyCount) return;
+        if (!imeQuickReplyRegistered_[index]) return;
+        // 录音/收尾阶段不插入快捷回复，避免打断当前语音输入
+        if (imeState_ == ImeState::Recording || imeState_ == ImeState::Finishing) return;
+        if (imeState_ == ImeState::Ready) CancelImeRecognition();
+
+        const std::wstring text = imeQuickReplies_[index];
+        if (text.empty()) return;
+        UiLog((L"ime: quick reply " + std::to_wstring(index + 1)).c_str());
+        // 快捷键含 Alt/Win 时先补一个 IME 已处理按键，避免松开修饰键时触发菜单/开始菜单
+        if ((imeQuickReplyMods_[index] & (MOD_ALT | MOD_WIN)) != 0)
+            SendImeConsumedKey();
+
+        // WM_HOTKEY 触发时修饰键（尤其 Alt）仍被物理按住，此时直接注入 Unicode 文本
+        // 会被前台程序吞掉。先合成释放当前按下的修饰键，再立即注入文本，
+        // 这样按下快捷键即可输入，无需等待用户松开 Alt。
+        ReleaseImeModifiersForInjection();
+        SendUnicodeText(text);
+    }
+
+    void MainWindow::ReleaseImeModifiersForInjection()
+    {
+        const WORD keys[] = {
+            VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL,
+            VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN
+        };
+        std::vector<INPUT> ups;
+        for (WORD vk : keys)
+        {
+            if (GetAsyncKeyState(vk) & 0x8000)
+            {
+                INPUT up{};
+                up.type = INPUT_KEYBOARD;
+                up.ki.wVk = vk;
+                up.ki.dwFlags = KEYEVENTF_KEYUP;
+                up.ki.dwExtraInfo = kImeSyntheticKeyTag;
+                ups.push_back(up);
+            }
+        }
+        if (!ups.empty())
+            SendInput((UINT)ups.size(), ups.data(), sizeof(INPUT));
     }
 
     void MainWindow::RootGrid_KeyDown(IInspectable const&, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e)
@@ -1174,6 +1579,9 @@ namespace winrt::CivraWinUI::implementation
             SendImeConsumedKey();
         switch (imeState_)
         {
+        case ImeState::Preparing:
+            // 正在等待模型/麦克风就绪（按住期间的重复按下），忽略
+            break;
         case ImeState::Recording:
             // 已在录音中（按住期间的自动重复），忽略
             break;
@@ -1200,6 +1608,11 @@ namespace winrt::CivraWinUI::implementation
         {
             StopImeRecording();
         }
+        else if (imeState_ == ImeState::Preparing)
+        {
+            // 还没等到模型/麦克风就绪就松开了：取消这次尚未开始的识别
+            CancelImeRecognition();
+        }
         else if (imeState_ == ImeState::Finishing)
         {
             // 新一轮还没真正开始就松开了：取消排队
@@ -1207,11 +1620,24 @@ namespace winrt::CivraWinUI::implementation
         }
     }
 
+    // 输入法准备阶段就绪检查：只有模型加载完成且麦克风已打开才切换到麦克风图标
+    void MainWindow::CheckImeReady()
+    {
+        if (imeState_ != ImeState::Preparing) return;
+        if (!serveModelLoaded_ || !serveMicOpen_) return;
+        imeState_ = ImeState::Recording;
+        UiLog(L"ime: model+mic ready, start recording");
+        imePopup_.ShowRecording(ImeHotkeyText());
+        UpdateImeKeyboardHook();
+    }
+
     void MainWindow::StartImeRecognition()
     {
         if (!imeEnabled_ || !imeHotkeyRegistered_) return;
-        if (imeState_ == ImeState::Recording || imeState_ == ImeState::Finishing) return;
-        if (!serveReady_ || serveDead_ || !AsrServiceRunning())
+        if (imeState_ == ImeState::Preparing || imeState_ == ImeState::Recording ||
+            imeState_ == ImeState::Finishing) return;
+        // 服务完全不可用时才直接提示；服务仍在初始化或模型待机/回载时进入加载态等待
+        if (serveDead_ || !AsrServiceRunning())
         {
             imePopup_.ShowMessage(i18n::Tr(L"语音模型尚未就绪，请稍候再试"));
             return;
@@ -1232,9 +1658,15 @@ namespace winrt::CivraWinUI::implementation
         imePartial_.clear();
         imeDiscard_ = false;
         imeStartPending_ = false;
-        imeState_ = ImeState::Recording;
+        imeState_ = ImeState::Preparing;
         const uint64_t gen = ++imeGen_;
         serveMode_ = 3;
+
+        // 先显示加载图标；等服务端 MODELSTATE loaded 与 MICSTATE open 两个信号都到达
+        // 才调用 CheckImeReady 切换到麦克风图标（后台模型待机回载时尤其明显）
+        imePopup_.ShowLoading();
+        UiLog(L"ime: preparing (loading icon)");
+        UpdateImeKeyboardHook();
 
         const std::wstring dev = micDevice_ >= 0 ? std::to_wstring(micDevice_) : L"-";
         if (!AsrServiceSend(L"MIC\t" + dev + L"\t" + imeStopFile_))
@@ -1245,8 +1677,8 @@ namespace winrt::CivraWinUI::implementation
             return;
         }
 
-        imePopup_.ShowRecording(ImeHotkeyText());
-        UpdateImeKeyboardHook();
+        // 若模型与麦克风本来就在就绪状态，无需等额外回调即可立即进入录音
+        CheckImeReady();
 
         imeWorker_ = std::thread([this, gen]()
         {
@@ -1277,7 +1709,7 @@ namespace winrt::CivraWinUI::implementation
     {
         if (imeState_ == ImeState::Idle) return;
         imeStartPending_ = false;
-        if (imeState_ == ImeState::Recording)
+        if (imeState_ == ImeState::Preparing || imeState_ == ImeState::Recording)
         {
             HANDLE h = CreateFileW(imeStopFile_.c_str(), GENERIC_WRITE, 0, NULL,
                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1319,7 +1751,8 @@ namespace winrt::CivraWinUI::implementation
             if (restart) StartImeRecognition();
             return;
         }
-        if (imeState_ != ImeState::Finishing && imeState_ != ImeState::Recording)
+        if (imeState_ != ImeState::Finishing && imeState_ != ImeState::Recording &&
+            imeState_ != ImeState::Preparing)
             return;
 
         if (restart)
@@ -1338,6 +1771,16 @@ namespace winrt::CivraWinUI::implementation
             imePartial_.clear();
             UpdateImeKeyboardHook();
             imePopup_.ShowMessage(error);
+            return;
+        }
+        // 准备阶段（未开始录音）收到 END：可能被取消/未采集到音频，直接回收浮窗
+        if (imeState_ == ImeState::Preparing)
+        {
+            imeState_ = ImeState::Idle;
+            imeText_.clear();
+            imePartial_.clear();
+            UpdateImeKeyboardHook();
+            imePopup_.Hide();
             return;
         }
         if (imeText_.empty())
@@ -1608,11 +2051,13 @@ namespace winrt::CivraWinUI::implementation
 
             update_check::RemoteVersion remote;
             if (reachable && update_check::ParseProVersion(body, &remote.text) &&
-                update_check::ParseVersion(remote.text, &remote.major, &remote.minor, &remote.patch))
+                update_check::ParseVersion(remote.text, &remote.major, &remote.minor, &remote.patch,
+                                           &remote.stage, &remote.stageNumber))
             {
                 remote.ok = true;
             }
-            const bool newer = update_check::IsNewer(remote, APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_VERSION_PATCH);
+            const bool newer = update_check::IsNewer(remote, APP_VERSION_MAJOR, APP_VERSION_MINOR,
+                                                     APP_VERSION_PATCH, APP_VERSION_STAGE);
 
             if (!dq) return;
             // TryEnqueue 在窗口已销毁、队列已关闭时返回 false，直接丢弃结果即可
@@ -1772,6 +2217,9 @@ namespace winrt::CivraWinUI::implementation
             UiLog(L"serve: ready");
             serveReady_ = true;
             modelReady_ = true;
+            serveModelLoaded_ = true;
+            serveMicOpen_ = false;
+            CheckImeReady();
             SetModelReady(true);
             SetButtonsEnabled(true);
             SetBusy(false);
@@ -1785,8 +2233,38 @@ namespace winrt::CivraWinUI::implementation
                 status = L"就绪（" + gpuModel + L"）";
                 if (!backend.empty()) status += L"[" + backend + L"]";
             }
+            readyStatus_ = status;
             SetStatus(status);
             UiLog((L"serve: ready " + status).c_str());   // 记录实际用上的后端，便于远程排查
+        }
+        else if (tag == L"MODELSTATE")
+        {
+            UiLog((L"serve: modelstate " + val).c_str());
+            // 跟踪服务端模型就绪态（供输入法判断是否可显示麦克风图标）
+            if (val == L"loaded") serveModelLoaded_ = true;
+            else if (val == L"loading" || val == L"parked") serveModelLoaded_ = false;
+            CheckImeReady();
+
+            // 后台模型留存状态：仅在界面空闲时更新状态栏，识别过程中的回载不打扰现有流程
+            const bool idleUi = serveReady_ && !recognizing_ && serveMode_.load() == 0;
+            if (idleUi)
+            {
+                if (val == L"parked") SetStatus(L"模型已待机（需要识别时自动恢复）");
+                else if (val == L"loaded") SetStatus(readyStatus_.empty() ? std::wstring(L"就绪") : readyStatus_);
+            }
+        }
+        else if (tag == L"MICSTATE")
+        {
+            // 跟踪服务端麦克风开关（MIC / MICWARM 打开成功都会上报）
+            if (val == L"open")
+            {
+                serveMicOpen_ = true;
+                CheckImeReady();
+            }
+            else if (val == L"closed")
+            {
+                serveMicOpen_ = false;
+            }
         }
         else if (tag == L"ERROR")
         {
@@ -1817,7 +2295,8 @@ namespace winrt::CivraWinUI::implementation
         {
             // 当前语音段的实时中间结果（边识别边输出）
             if (serveMode_.load() == 3 &&
-                (imeState_ == ImeState::Recording || imeState_ == ImeState::Finishing))
+                (imeState_ == ImeState::Preparing || imeState_ == ImeState::Recording ||
+                 imeState_ == ImeState::Finishing))
             {
                 imePartial_ = val;
                 imePopup_.UpdateRecordingText(imeText_ + imePartial_);
@@ -1834,7 +2313,8 @@ namespace winrt::CivraWinUI::implementation
                 const int mode = serveMode_.load();
                 if (mode == 3)
                 {
-                    if (imeState_ == ImeState::Recording || imeState_ == ImeState::Finishing)
+                    if (imeState_ == ImeState::Preparing || imeState_ == ImeState::Recording ||
+                        imeState_ == ImeState::Finishing)
                     {
                         imeText_ += val;
                         imePartial_.clear();
@@ -1872,6 +2352,8 @@ namespace winrt::CivraWinUI::implementation
         serveReady_ = false;
         serveDead_ = false;
         serveMode_ = 0;
+        serveModelLoaded_ = false;
+        serveMicOpen_ = false;
         ResetServeCommand();
 
         if (modelFile_.empty())
@@ -1901,6 +2383,8 @@ namespace winrt::CivraWinUI::implementation
         }
         serveDead_ = false;
         serveReady_ = false;
+        serveModelLoaded_ = false;
+        serveMicOpen_ = false;
     }
 
     void MainWindow::StopServe()
@@ -1909,6 +2393,8 @@ namespace winrt::CivraWinUI::implementation
         serveDead_ = true;
         serveReady_ = false;
         serveMode_ = 0;
+        serveModelLoaded_ = false;
+        serveMicOpen_ = false;
         // 侧载输入法会话随识别服务一起取消
         ++imeGen_;
         imeHotkeyHeld_ = false;
@@ -2341,6 +2827,7 @@ namespace winrt::CivraWinUI::implementation
         // 1) 静态文案（key 即 XAML 里的中文原文，切回中文时原样输出）
         SetUiContent(NavRecognizeItem(), L"语音识别");
         SetUiContent(NavImeItem(), L"输入法");
+        SetUiContent(NavSponsorItem(), L"赞助");
         SetUiContent(NavSettingsItem(), L"设置");
         SetUiText(ImeTitle(), L"输入法");
         SetUiText(ImeEnableHeader(), L"启用输入法");
@@ -2348,6 +2835,14 @@ namespace winrt::CivraWinUI::implementation
         SetUiText(ImeHotkeyHeader(), L"语音输入快捷键");
         SetUiContent(ImeHotkeyResetButton(), L"恢复默认");
         SetUiText(ImeHotkeyHint(), L"点击快捷键按钮后按下新的组合键（需包含 Ctrl / Alt / Shift / Win 中的至少一个），按 Esc 取消。");
+        SetUiText(QuickReplyHeader(), L"快捷回复");
+        SetUiText(QuickReplyHint(), L"按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。");
+        SetUiContent(QuickReplyResetButton(), L"恢复默认");
+        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        {
+            if (auto box = QuickReplyTextBoxAt(i))
+                box.PlaceholderText(hstring(i18n::Tr(L"快捷回复内容")));
+        }
         SetUiText(ImeUsageHeader(), L"使用方法");
         SetUiText(ImeUsageHint(), L"1. 按住快捷键并说话进行语音识别，识别内容会实时显示在输入法选择框中。\\n2. 松开快捷键结束录音并等待识别完成。\\n3. 识别完成后按 Enter 或点击选择框中的文字，即可输入到当前光标位置；按 Esc 取消。\\n本功能仅作为当前输入的侧载扩展，不会注册到 Windows 输入法列表。");
         if (ImeEnableToggle())
@@ -2356,6 +2851,11 @@ namespace winrt::CivraWinUI::implementation
             ImeEnableToggle().OffContent(box_value(hstring(i18n::Tr(L"禁用"))));
         }
         UpdateImeHotkeyUi();
+
+        SetUiText(SponsorTitle(), L"赞助");
+        SetUiText(SponsorIntro(), L"如果 Civra Pro 为你带来了便利，欢迎通过爱发电支持作者。你的每一份赞助都会用于项目的持续开发与维护。赞助完全自愿，不影响任何功能的使用，感谢你的支持！");
+        SetUiText(SponsorPlatformHeader(), L"赞助平台");
+        SetUiText(SponsorPlatformLabel(), L"爱发电：");
 
         SetUiText(SettingsTitle(), L"设置");
         SetUiText(MicHeader(), L"麦克风");
@@ -2433,6 +2933,22 @@ namespace winrt::CivraWinUI::implementation
         initialized_ = wasInit;
     }
 
+    bool MainWindow::ResolveDarkTheme() const
+    {
+        if (themeMode_ == 1) return false;
+        if (themeMode_ == 2) return true;
+        // 跟随系统：与启动/手动切换共用同一判定来源（AppsUseLightTheme），
+        // 系统切换时由 WM_SETTINGCHANGE / ActualThemeChanged 触发重新解析。
+        return IsSystemDarkTheme();
+    }
+
+    void MainWindow::OnSystemThemeChanged()
+    {
+        if (!initialized_ || themeMode_ != 0) return;
+        // 跟随系统模式：重读实际深浅色并同步标题栏与输入法浮窗；手动亮/暗模式不受系统影响
+        ApplyTheme();
+    }
+
     void MainWindow::ApplyTheme()
     {
         ElementTheme t = ElementTheme::Default;
@@ -2440,17 +2956,19 @@ namespace winrt::CivraWinUI::implementation
         else if (themeMode_ == 2) t = ElementTheme::Dark;
         if (RootGrid()) RootGrid().RequestedTheme(t);
 
-        bool dark = false;
-        if (themeMode_ == 1) dark = false;
-        else if (themeMode_ == 2) dark = true;
-        else dark = IsSystemDarkTheme();
-
+        const bool dark = ResolveDarkTheme();
         ApplyTitleBarColors(dark);
         imePopup_.SetDark(dark);
     }
 
     void MainWindow::ApplyTitleBarColors(bool dark)
     {
+        // 颜色未变化时跳过重复写入，减少系统广播触发的无谓重绘
+        const int want = dark ? 1 : 0;
+        if (titleBarDark_ == want) return;
+        titleBarDark_ = want;
+        UiLog(dark ? L"theme: title bar -> dark" : L"theme: title bar -> light");
+
         auto tb = AppWindow().TitleBar();
 
         Windows::UI::Color bg, fg, hoverBg, pressedBg, inactiveBg, inactiveFg;

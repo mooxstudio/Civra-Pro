@@ -6,8 +6,11 @@
       package_installer.bat -NoSign          跳过数字签名（仍嵌入证书）
       package_installer.bat -TestInstall     打完包后静默安装→检查→静默卸载，全链路自检
 
-    产物：<项目>\Release\Civra-Setup-<版本>\
-            CivraSetup-<版本>.exe    安装程序（内嵌独立卸载程序）
+    产物：一次打包同时生成完整安装包与更新包（不带模型），输出文件夹直接使用版本号 + 后缀：
+            <项目>\Release\<版本>-full\     完整安装包（含 0.6B 识别模型与 VAD）
+            <项目>\Release\<版本>-update\   更新包（不含模型，覆盖旧版本时保留旧模型）
+          每个文件夹内均包含：
+            CivraSetup-<版本>-full.exe / CivraSetup-<版本>-update.exe
             payload.dat              安装数据（与 setup 同目录，缺一不可）
             README.txt               安装/卸载说明
 
@@ -95,11 +98,16 @@ if (Test-Path $verH) {
 }
 
 $StageDir = Join-Path $OutRoot "_stage-$version"          # 待安装文件（payload 的内容）
-$PkgName  = "Civra-Setup-$version"
+$PkgName  = "$version-full"
 $PkgDir   = Join-Path $OutRoot $PkgName
+$UpdatePkgName = "$version-update"
+$UpdatePkgDir  = Join-Path $OutRoot $UpdatePkgName
+$FullSetupName   = "CivraSetup-$version-full.exe"
+$UpdateSetupName = "CivraSetup-$version-update.exe"
 
 Write-Host "Civra Pro 安装程序打包 / 版本 $version"
-Write-Host "  输出 : $PkgDir"
+Write-Host "  完整包输出 : $PkgDir"
+Write-Host "  更新包输出 : $UpdatePkgDir"
 
 # ================================================================ 1. 构建主程序
 if (-not $SkipBuild) {
@@ -445,31 +453,43 @@ else {
 # payload.dat 是下一步按字节打包的，签完名再打包，装到用户机器上的 exe 才是已签名的。
 Invoke-Sign $stageExe 'Civra Pro.exe'
 
-# ================================================================ 8. payload.dat
-Write-Step '8/9 生成安装数据 payload.dat'
-$payloadPath = Join-Path $OutRoot 'payload.dat'
-if (Test-Path $payloadPath) { Remove-Item $payloadPath -Force }
+# ================================================================ 8. payload.dat（完整包 + 更新包）
+Write-Step '8/9 生成安装数据 payload.dat（完整包 + 更新包）'
+$fullPayloadPath   = Join-Path $OutRoot "_payload-full-$version.dat"
+$updatePayloadPath = Join-Path $OutRoot "_payload-update-$version.dat"
 
-$stageFiles = @(Get-ChildItem $StageDir -Recurse -File)
-$magic = [Text.Encoding]::ASCII.GetBytes('CIVRAPAYLOAD0001')
-$fs = [IO.File]::Create($payloadPath)
-try {
-    $fs.Write($magic, 0, 16)
-    foreach ($f in $stageFiles) {
-        $rel = $f.FullName.Substring($StageDir.Length + 1)
-        $nameBytes = [Text.Encoding]::UTF8.GetBytes($rel)
-        if ($nameBytes.Length -gt 4096) { throw "路径过长：$rel" }
-        $fs.Write([BitConverter]::GetBytes([uint16]$nameBytes.Length), 0, 2)
-        $fs.Write($nameBytes, 0, $nameBytes.Length)
-        $fs.Write([BitConverter]::GetBytes([uint64]$f.Length), 0, 8)
-        $in = [IO.File]::OpenRead($f.FullName)
-        try { $in.CopyTo($fs) } finally { $in.Dispose() }
+function Write-PayloadFile([string]$path, [string]$magicText, [bool]$skipGguf) {
+    if (Test-Path $path) { Remove-Item $path -Force }
+    $magic = [Text.Encoding]::ASCII.GetBytes($magicText)
+    if ($magic.Length -ne 16) { throw "payload magic 必须为 16 字节: $magicText" }
+    $files = @(Get-ChildItem $StageDir -Recurse -File | Where-Object {
+        if ($skipGguf) { return ($_.Extension -ine '.gguf') }
+        return $true
+    })
+    $fs = [IO.File]::Create($path)
+    try {
+        $fs.Write($magic, 0, 16)
+        foreach ($f in $files) {
+            $rel = $f.FullName.Substring($StageDir.Length + 1)
+            $nameBytes = [Text.Encoding]::UTF8.GetBytes($rel)
+            if ($nameBytes.Length -gt 4096) { throw "路径过长：$rel" }
+            $fs.Write([BitConverter]::GetBytes([uint16]$nameBytes.Length), 0, 2)
+            $fs.Write($nameBytes, 0, $nameBytes.Length)
+            $fs.Write([BitConverter]::GetBytes([uint64]$f.Length), 0, 8)
+            $in = [IO.File]::OpenRead($f.FullName)
+            try { $in.CopyTo($fs) } finally { $in.Dispose() }
+        }
+    } finally {
+        $fs.Dispose()
     }
-} finally {
-    $fs.Dispose()
+    $mb = [math]::Round((Get-Item $path).Length / 1MB, 1)
+    return @{ Count = $files.Count; MB = $mb }
 }
-$payloadMB = [math]::Round((Get-Item $payloadPath).Length / 1MB, 1)
-Write-Ok "payload.dat  $($stageFiles.Count) 个文件，$payloadMB MB"
+
+$fullRes   = Write-PayloadFile $fullPayloadPath   'CIVRAPAYLOAD0001' $false
+$updateRes = Write-PayloadFile $updatePayloadPath 'CIVRAPAYLOADU001' $true
+Write-Ok "完整包 payload.dat  $($fullRes.Count) 个文件，$($fullRes.MB) MB"
+Write-Ok "更新包 payload.dat  $($updateRes.Count) 个文件，$($updateRes.MB) MB（不含 .gguf 模型）"
 
 # ================================================================ 9. 安装程序 / 卸载程序
 Write-Step '9/9 编译安装程序与独立卸载程序'
@@ -530,23 +550,28 @@ Invoke-Sign $setupExe 'CivraSetup.exe'
 
 # ================================================================ 输出目录
 Write-Step '整理输出目录'
-if (Test-Path $PkgDir) { Remove-Item $PkgDir -Recurse -Force }
-New-Item -ItemType Directory -Path $PkgDir -Force | Out-Null
-Copy-Item $setupExe (Join-Path $PkgDir "CivraSetup-$version.exe") -Force
-Copy-Item $payloadPath (Join-Path $PkgDir 'payload.dat') -Force
-Write-Ok "CivraSetup-$version.exe"
-Write-Ok "payload.dat"
+foreach ($d in @($PkgDir, $UpdatePkgDir)) {
+    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    New-Item -ItemType Directory -Path $d -Force | Out-Null
+}
+Copy-Item $setupExe (Join-Path $PkgDir $FullSetupName) -Force
+Copy-Item $fullPayloadPath (Join-Path $PkgDir 'payload.dat') -Force
+Copy-Item $setupExe (Join-Path $UpdatePkgDir $UpdateSetupName) -Force
+Copy-Item $updatePayloadPath (Join-Path $UpdatePkgDir 'payload.dat') -Force
+Write-Ok "$FullSetupName"
+Write-Ok "$UpdateSetupName"
+Write-Ok 'payload.dat（完整包 + 更新包）'
 
 $readme = @'
 ======================================================================
  Civra Pro 安装包  v__VERSION__
  构建时间：__DATE__
 ======================================================================
-
+__KINDNOTE__
 【安装】
-  1. 把 CivraSetup-__VERSION__.exe 和 payload.dat 放在同一个文件夹里
+  1. 把 __SETUPFILE__ 和 payload.dat 放在同一个文件夹里
      （两者缺一不可，payload.dat 就是全部的安装数据）。
-  2. 双击 CivraSetup-__VERSION__.exe，确认安装位置后点“安装”。
+  2. 双击 __SETUPFILE__，确认安装位置后点“安装”。
   3. 装完这一页点“完成”即可退出；勾着“完成后打开 Civra Pro”就会顺手打开程序。
      装完那一页所有选项都已落盘并锁定，取消按钮也会变灰，只剩“完成”一个出口。
      开始菜单会生成 “Civra” 分组（Civra Pro + 卸载 Civra Pro）。
@@ -571,8 +596,8 @@ $readme = @'
     - 任务管理器 → 启动应用 → Civra Pro
 
   静默安装（给批量部署用）：
-      CivraSetup-__VERSION__.exe /S
-      CivraSetup-__VERSION__.exe /S /D=D:\Apps\Civra
+      __SETUPFILE__ /S
+      __SETUPFILE__ /S /D=D:\Apps\Civra
 
 【卸载】
   卸载同样需要管理员权限（会弹 UAC），三种方式效果完全一样：
@@ -604,12 +629,18 @@ $readme = @'
   resources\证书\trust-cert.bat 把根证书装入“受信任的根证书颁发机构”。
 '@
 $readme = $readme.Replace('__VERSION__', $version).Replace('__DATE__', (Get-Date -Format 'yyyy-MM-dd HH:mm'))
-[IO.File]::WriteAllText((Join-Path $PkgDir 'README.txt'), $readme, (New-Object Text.UTF8Encoding $true))
-Write-Ok 'README.txt'
+$fullNote = "`r`n【完整安装包】本包含 0.6B 识别模型与 VAD，可直接全新安装，也可覆盖旧版本（会先清理旧目录）。`r`n"
+$updateNote = "`r`n【更新包（不含模型）】本包不含识别模型，只能用于更新已安装的旧版本：`r`n  - 会自动定位原安装目录并保留 resources\models 里的现有模型文件；`r`n  - 若目标目录没有旧版本或缺少模型文件，请改用完整安装包（__VERSION__-full）。`r`n"
+$fullReadme = $readme.Replace('__SETUPFILE__', $FullSetupName).Replace('__KINDNOTE__', $fullNote)
+$updateReadme = $readme.Replace('__SETUPFILE__', $UpdateSetupName).Replace('__KINDNOTE__', ($updateNote.Replace('__VERSION__', $version)))
+[IO.File]::WriteAllText((Join-Path $PkgDir 'README.txt'), $fullReadme, (New-Object Text.UTF8Encoding $true))
+[IO.File]::WriteAllText((Join-Path $UpdatePkgDir 'README.txt'), $updateReadme, (New-Object Text.UTF8Encoding $true))
+Write-Ok 'README.txt（完整包 + 更新包）'
 
 # 暂存目录只是中间产物，装进 payload.dat 之后就没用了
 Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item $payloadPath -Force -ErrorAction SilentlyContinue
+Remove-Item $fullPayloadPath -Force -ErrorAction SilentlyContinue
+Remove-Item $updatePayloadPath -Force -ErrorAction SilentlyContinue
 
 # ================================================================ 安装/卸载自检
 if ($TestInstall) {
@@ -617,7 +648,7 @@ if ($TestInstall) {
     $testDir = Join-Path $env:TEMP 'CivraInstallTest'
     if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force }
 
-    $setup = Join-Path $PkgDir "CivraSetup-$version.exe"
+    $setup = Join-Path $PkgDir $FullSetupName
     # 自检装到临时目录，但安装程序的逻辑是「换了安装目录就清理旧目录」——
     # 若本机真装过 Civra，这一步会把人家的安装目录删掉。先把卸载项里的
     # InstallLocation 指到自检目录，安装程序就认为「还是同一个位置」，不会去清理。
@@ -682,10 +713,14 @@ if ($TestInstall) {
 # ================================================================ 汇总
 $files = Get-ChildItem $PkgDir -Recurse -File
 $totalMB = [math]::Round(($files | Measure-Object Length -Sum).Sum / 1MB, 1)
+$ufiles = Get-ChildItem $UpdatePkgDir -Recurse -File
+$utotalMB = [math]::Round(($ufiles | Measure-Object Length -Sum).Sum / 1MB, 1)
 
 Write-Host ''
 Write-Host '======================================================================' -ForegroundColor Green
-Write-Host (" 安装包已生成：$PkgDir") -ForegroundColor Green
-Write-Host (" 文件 $($files.Count) 个，合计 $totalMB MB") -ForegroundColor Green
-Write-Host ' 分发时这两个文件必须放在一起：CivraSetup-*.exe + payload.dat' -ForegroundColor Green
+Write-Host (" 完整安装包已生成：$PkgDir") -ForegroundColor Green
+Write-Host ("   文件 $($files.Count) 个，合计 $totalMB MB（$FullSetupName + payload.dat + README.txt）") -ForegroundColor Green
+Write-Host (" 更新包已生成：$UpdatePkgDir") -ForegroundColor Green
+Write-Host ("   文件 $($ufiles.Count) 个，合计 $utotalMB MB（$UpdateSetupName + payload.dat + README.txt，不含模型）") -ForegroundColor Green
+Write-Host ' 分发时每个文件夹内的 exe 与 payload.dat 必须放在一起' -ForegroundColor Green
 Write-Host '======================================================================' -ForegroundColor Green
