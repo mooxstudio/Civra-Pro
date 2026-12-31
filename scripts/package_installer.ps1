@@ -63,6 +63,31 @@ function Write-Ok($t)   { Write-Host "  [ok] $t" -ForegroundColor Green }
 function Write-Warn2($t){ Write-Host "  [!]  $t" -ForegroundColor Yellow }
 function Write-Err2($t) { Write-Host "  [x]  $t" -ForegroundColor Red }
 
+# 直接永久删除文件/目录（绕过 PowerShell 提供程序，不进入回收站，也不受别名/配置影响）
+function Remove-Direct {
+    param(
+        [string]$Path,
+        [switch]$IgnoreErrors
+    )
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $Path)) { return }
+        $item = Get-Item -LiteralPath $Path -Force
+        if ($item.PSIsContainer) {
+            Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                try { $_.Attributes = [IO.FileAttributes]::Normal } catch { }
+            }
+            $item.Attributes = [IO.FileAttributes]::Normal
+            [IO.Directory]::Delete($Path, $true)
+        } else {
+            $item.Attributes = [IO.FileAttributes]::Normal
+            [IO.File]::Delete($Path)
+        }
+    } catch {
+        if (-not $IgnoreErrors) { throw }
+    }
+}
+
 # 字节级签名封装。注意：调用点可能早于「编译安装程序」这一步（主程序必须在
 # 生成 payload.dat 之前签好名），所以函数定义放在脚本前部。
 function Invoke-Sign([string]$file, [string]$label) {
@@ -126,7 +151,7 @@ if (-not (Test-Path $srcExe)) { throw "找不到 $srcExe，请先构建" }
 
 # ================================================================ 2. 暂存目录
 Write-Step '2/9 准备暂存目录（将被装进安装包的文件树）'
-if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
+Remove-Direct $StageDir
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
 # ================================================================ 3. 应用本体
@@ -143,7 +168,7 @@ $dropped = @(Get-ChildItem $StageDir -Directory | Where-Object {
     (Get-ChildItem $_.FullName -Filter '*.mui' -File -ErrorAction SilentlyContinue)
 })
 if ($dropped.Count -gt 0) {
-    $dropped | Remove-Item -Recurse -Force
+    $dropped | ForEach-Object { Remove-Direct $_.FullName }
     Write-Ok ("语言卫星目录只保留 $($keepLangs -join '/')，移除 $($dropped.Count) 个其余语言（回退英文）")
 }
 
@@ -459,7 +484,7 @@ $fullPayloadPath   = Join-Path $OutRoot "_payload-full-$version.dat"
 $updatePayloadPath = Join-Path $OutRoot "_payload-update-$version.dat"
 
 function Write-PayloadFile([string]$path, [string]$magicText, [bool]$skipGguf) {
-    if (Test-Path $path) { Remove-Item $path -Force }
+    Remove-Direct $path
     $magic = [Text.Encoding]::ASCII.GetBytes($magicText)
     if ($magic.Length -ne 16) { throw "payload magic 必须为 16 字节: $magicText" }
     $files = @(Get-ChildItem $StageDir -Recurse -File | Where-Object {
@@ -493,18 +518,6 @@ Write-Ok "更新包 payload.dat  $($updateRes.Count) 个文件，$($updateRes.MB
 
 # ================================================================ 9. 安装程序 / 卸载程序
 Write-Step '9/9 编译安装程序与独立卸载程序'
-
-function Invoke-Sign([string]$file, [string]$label) {
-    if ($NoSign) { Write-Warn2 "$label 按参数跳过签名"; return }
-    $signBat = Join-Path $Root 'scripts\sign.bat'
-    if (-not (Test-Path $signBat)) { Write-Warn2 'sign.bat 不存在，跳过签名'; return }
-    $env:FORCE = '1'
-    & cmd /c "`"$signBat`" `"$file`"" 2>&1 | ForEach-Object { Write-Host "  $_" }
-    $env:FORCE = $null
-    $st = (Get-AuthenticodeSignature $file).Status
-    if ($st -eq 'NotSigned') { Write-Warn2 "$label 签名未生效（产物为未签名版本）" }
-    else { Write-Ok "$label 签名状态: $st" }
-}
 
 # 先编译卸载程序（安装程序要把它当资源嵌进去），签名后再编译安装程序，
 # 这样最终嵌进 payload 的卸载程序也是已签名的。
@@ -551,7 +564,7 @@ Invoke-Sign $setupExe 'CivraSetup.exe'
 # ================================================================ 输出目录
 Write-Step '整理输出目录'
 foreach ($d in @($PkgDir, $UpdatePkgDir)) {
-    if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+    Remove-Direct $d
     New-Item -ItemType Directory -Path $d -Force | Out-Null
 }
 Copy-Item $setupExe (Join-Path $PkgDir $FullSetupName) -Force
@@ -571,7 +584,8 @@ __KINDNOTE__
 【安装】
   1. 把 __SETUPFILE__ 和 payload.dat 放在同一个文件夹里
      （两者缺一不可，payload.dat 就是全部的安装数据）。
-  2. 双击 __SETUPFILE__，确认安装位置后点“安装”。
+  2. 双击 __SETUPFILE__，确认安装位置后点击操作按钮（未安装显示“安装”，
+     已安装旧版本显示“更新”，已安装当前或更新版本显示“重新安装”，完整包与更新包一致）。
   3. 装完这一页点“完成”即可退出；勾着“完成后打开 Civra Pro”就会顺手打开程序。
      装完那一页所有选项都已落盘并锁定，取消按钮也会变灰，只剩“完成”一个出口。
      开始菜单会生成 “Civra” 分组（Civra Pro + 卸载 Civra Pro）。
@@ -638,15 +652,15 @@ $updateReadme = $readme.Replace('__SETUPFILE__', $UpdateSetupName).Replace('__KI
 Write-Ok 'README.txt（完整包 + 更新包）'
 
 # 暂存目录只是中间产物，装进 payload.dat 之后就没用了
-Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item $fullPayloadPath -Force -ErrorAction SilentlyContinue
-Remove-Item $updatePayloadPath -Force -ErrorAction SilentlyContinue
+Remove-Direct $StageDir -IgnoreErrors
+Remove-Direct $fullPayloadPath -IgnoreErrors
+Remove-Direct $updatePayloadPath -IgnoreErrors
 
 # ================================================================ 安装/卸载自检
 if ($TestInstall) {
     Write-Step '全链路自检：静默安装 → 检查 → 静默卸载 → 检查'
     $testDir = Join-Path $env:TEMP 'CivraInstallTest'
-    if (Test-Path $testDir) { Remove-Item $testDir -Recurse -Force }
+    Remove-Direct $testDir
 
     $setup = Join-Path $PkgDir $FullSetupName
     # 自检装到临时目录，但安装程序的逻辑是「换了安装目录就清理旧目录」——
@@ -658,7 +672,7 @@ if ($TestInstall) {
     if (Test-Path $runKey) { $runBefore = (Get-ItemProperty $runKey -Name 'Civra Pro' -ErrorAction SilentlyContinue).'Civra Pro' }
     New-Item -Path $key -Force | Out-Null
     New-ItemProperty -Path $key -Name 'InstallLocation' -PropertyType String -Value $testDir -Force | Out-Null
-    Remove-Item $testDir -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Direct $testDir -IgnoreErrors
 
     # 安装程序要求管理员权限：用 Start-Process 启动（`&` 走 CreateProcess 会因提权要求失败）
     Start-Process -FilePath $setup -ArgumentList @('/S', "/D=$testDir") -Wait

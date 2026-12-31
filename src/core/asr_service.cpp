@@ -57,10 +57,31 @@ void Emit(const std::wstring& line) {
     if (cb) cb(line);
 }
 
+// 流式中间结果输出器：同一段内只上报变化后的内容
+auto MakePartialEmitter(std::wstring* last) {
+    return [last](const std::wstring& p) {
+        if (p.empty() || p == *last) return;
+        *last = p;
+        Emit(L"IPARTIAL\t" + p);
+    };
+}
+
 uint64_t SteadyNowMs() {
     return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+// 预热推理管线：普通推理 + 带 VAD 复核的推理。
+// 调用方必须保证当前没有其它线程在使用 g_engine（服务启动阶段或持有 g_engineMtx）。
+void WarmUpEngine() {
+    std::vector<float> warm((size_t)kSampleRate, 0.0f);
+    std::wstring werr;
+    // 普通推理：编译管线、分配计算图
+    g_engine.Transcribe(warm.data(), warm.size(), &werr);
+    // 带 VAD 复核的推理：Silero 首次调用同样要建图，顺带预热；
+    // 这段是静音，VAD 判为无人声后不会真的进 GPU，开销可忽略。
+    g_engine.Transcribe(warm.data(), warm.size(), &werr, true);
 }
 
 // 调用方必须持有 g_engineMtx。把模型从「已释放」状态重新加载并预热，
@@ -80,13 +101,7 @@ bool LoadModelLocked(std::wstring* err) {
     }
     g_engine.SetSensitivity(g_sensitivity.load());
     g_engine.SetLanguage(g_language.load());
-    {
-        // 与启动流程保持一致的预热：把管线/计算图首次构建成本提前付掉
-        std::vector<float> warm((size_t)kSampleRate, 0.0f);
-        std::wstring werr;
-        g_engine.Transcribe(warm.data(), warm.size(), &werr);
-        g_engine.Transcribe(warm.data(), warm.size(), &werr, true);
-    }
+    WarmUpEngine();
     g_modelLoaded.store(true);
     Emit(L"MODELSTATE\tloaded");
     OutputDebugStringW(L"Civra model reloaded\n");
@@ -133,6 +148,10 @@ std::vector<std::wstring> SplitTabs(const std::wstring& s) {
 }
 
 // 语音识别在无声片段上容易产生固定幻听，这里做一次轻量过滤
+bool IsContentChar(wchar_t c) {
+    return iswalnum(c) || (c >= 0x4E00 && c <= 0x9FFF);
+}
+
 bool LooksLikeHallucination(const std::wstring& text, double seconds) {
     static const wchar_t* kBad[] = {
         L"谢谢观看", L"谢谢大家", L"字幕", L"订阅", L"打赏", L"点赞",
@@ -147,7 +166,7 @@ bool LooksLikeHallucination(const std::wstring& text, double seconds) {
     int contentChars = 0;
     int digitChars = 0;
     for (wchar_t c : text) {
-        if (iswalnum(c) || (c >= 0x4E00 && c <= 0x9FFF)) {
+        if (IsContentChar(c)) {
             ++contentChars;
             if (c >= L'0' && c <= L'9') ++digitChars;
         }
@@ -201,11 +220,7 @@ void HandleFile(const std::wstring& path) {
         Emit(L"PARTIAL\t" + std::to_wstring(pct) + L"%");
 
         std::wstring partialLast;
-        auto onPartial = [&](const std::wstring& p) {
-            if (p.empty() || p == partialLast) return;
-            partialLast = p;
-            Emit(L"IPARTIAL\t" + p);
-        };
+        auto onPartial = MakePartialEmitter(&partialLast);
         std::wstring text = g_engine.Transcribe(pcm.data() + off, n, &err, false, onPartial);
         if (!text.empty()) all += text;
     }
@@ -247,11 +262,7 @@ void RecognizeSegment(std::vector<float>* seg, size_t voicedSamples) {
     const double voicedSeconds = (double)voicedSamples / (double)kSampleRate;
     std::wstring err;
     std::wstring partialLast;
-    auto onPartial = [&](const std::wstring& p) {
-        if (p.empty() || p == partialLast) return;
-        partialLast = p;
-        Emit(L"IPARTIAL\t" + p);
-    };
+    auto onPartial = MakePartialEmitter(&partialLast);
     // 实时链路的输入无法保证是真人说话（键盘、风扇、外放音乐都会触发 VAD），
     // 因此先用 Silero VAD + 置信度复核，只输出可信结果。
     if (!g_modelLoaded.load()) {
@@ -276,7 +287,7 @@ void RecognizeSegment(std::vector<float>* seg, size_t voicedSamples) {
     // 正常中文语速不少于 1 字/秒；说得久却只吐出一两个字的，基本都是模型幻听
     int chars = 0;
     for (wchar_t c : text) {
-        if (iswalnum(c) || (c >= 0x4E00 && c <= 0x9FFF)) ++chars;
+        if (IsContentChar(c)) ++chars;
     }
     if (voicedSeconds >= 1.5 && (double)chars / voicedSeconds < 1.0) { clearPartial(); return; }
 
@@ -373,15 +384,7 @@ void ServiceMain() {
     // Vulkan 着色器/计算图首次构建开销极大：实测同一段 8s 语音，不预热首句 13.2s，
     // 预热后首句 0.44s（与后续完全一致）。所以预热必须放在 READY 之前。
     Emit(L"STATUS\t正在预热推理管线...");
-    {
-        std::vector<float> warm((size_t)kSampleRate, 0.0f);
-        std::wstring werr;
-        // 3a. 普通推理：编译 Vulkan 管线、分配计算图
-        g_engine.Transcribe(warm.data(), warm.size(), &werr);
-        // 3b. 带 VAD 复核的推理：Silero 首次调用同样要建图，顺带预热；
-        //     这段是静音，VAD 判为无人声后不会真的进 GPU，开销可忽略。
-        g_engine.Transcribe(warm.data(), warm.size(), &werr, true);
-    }
+    WarmUpEngine();
 
     int vadLevel = g_sensitivity.load();
     VadSegmenter vad;
@@ -399,7 +402,7 @@ void ServiceMain() {
     ready += L"\t" + gpuModel + L"\t" + backendName;
     Emit(ready);
 
-    // ---- 5. 麦克风：就绪后不预开，等真正需要时再打开 ----
+    // ---- 4. 麦克风：就绪后不预开，等真正需要时再打开 ----
     // 常驻打开会让 Windows 一直显示「麦克风正在使用」，也让其它程序抢不到设备。
     // 现在只有两种时机碰设备：按住说话（MIC）和界面预热（MICWARM，鼠标移到按钮上）。
     MicCapture mic;

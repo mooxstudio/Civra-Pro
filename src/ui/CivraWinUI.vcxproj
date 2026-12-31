@@ -55,6 +55,16 @@
 
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
 
+  <!-- Windows App SDK 原生头文件目录（如 microsoft.ui.xaml.window.h）由 NuGet 包提供。
+       除了 NuGet 自动生成的 nuget.g.props，这里显式补进包含路径，保证 MSBuild 与 IDE
+       IntelliSense 都能解析；NuGet 未恢复时仍会回退到标准全局包目录。 -->
+  <PropertyGroup>
+    <CivraWindowsAppSDKVersion>1.6.240829007</CivraWindowsAppSDKVersion>
+    <CivraWindowsAppSDKInclude Condition="'$(PkgMicrosoft_WindowsAppSDK)' != ''">$(PkgMicrosoft_WindowsAppSDK)\include</CivraWindowsAppSDKInclude>
+    <CivraWindowsAppSDKInclude Condition="'$(CivraWindowsAppSDKInclude)' == '' and '$(NuGetPackageRoot)' != ''">$(NuGetPackageRoot)microsoft.windowsappsdk\$(CivraWindowsAppSDKVersion)\include</CivraWindowsAppSDKInclude>
+    <CivraWindowsAppSDKInclude Condition="'$(CivraWindowsAppSDKInclude)' == ''">$(UserProfile)\.nuget\packages\microsoft.windowsappsdk\$(CivraWindowsAppSDKVersion)\include</CivraWindowsAppSDKInclude>
+  </PropertyGroup>
+
   <ItemDefinitionGroup>
     <ClCompile>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -62,7 +72,7 @@
       <CompileAsWinRT>false</CompileAsWinRT>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(MSBuildThisFileDirectory)..\core;$(MSBuildThisFileDirectory)..\..\third_party\llama\include;$(MSBuildThisFileDirectory)Generated Files;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(MSBuildThisFileDirectory)..\core;$(MSBuildThisFileDirectory)..\..\third_party\llama\include;$(MSBuildThisFileDirectory)Generated Files;$(CivraWindowsAppSDKInclude);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>WIN32_LEAN_AND_MEAN;NOMINMAX;UNICODE;_UNICODE;_CRT_SECURE_NO_WARNINGS;CIVRA_WITH_CUDA;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level3</WarningLevel>

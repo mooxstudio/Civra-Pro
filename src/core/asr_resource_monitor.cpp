@@ -5,7 +5,6 @@
 #include <shellapi.h>
 #include <dxgi1_4.h>
 
-#include <algorithm>
 #include <vector>
 
 #pragma comment(lib, "dxgi.lib")
@@ -42,7 +41,6 @@ struct ResourceMonitor::Impl {
     std::wstring parkReason;
     uint64_t notBeforeMs = 0;
     uint64_t failBackoffUntilMs = 0;
-    uint64_t parkedAtMs = 0;
 
     IDXGIFactory1* factory = nullptr;
     std::vector<AdapterEntry> adapters;
@@ -97,9 +95,6 @@ struct ResourceMonitor::Impl {
 
     void QueryVram(uint64_t nowMs, ResourceSample& s) {
         s.vramValid = false;
-        s.vramDedicatedBytes = 0;
-        s.vramBudgetBytes = 0;
-        s.vramUsageBytes = 0;
         s.vramBudgetRatio = 0.0;
         s.vramUsageRatio = 0.0;
 
@@ -132,9 +127,6 @@ struct ResourceMonitor::Impl {
         if (!best || best->dedicatedBytes < kMinDedicatedVramBytes || bestBudget == 0) return;
 
         s.vramValid = true;
-        s.vramDedicatedBytes = best->dedicatedBytes;
-        s.vramBudgetBytes = bestInfo.Budget;
-        s.vramUsageBytes = bestInfo.CurrentUsage;
         s.vramBudgetRatio = (double)bestInfo.Budget / (double)best->dedicatedBytes;
         s.vramUsageRatio = (double)bestInfo.CurrentUsage / (double)bestInfo.Budget;
     }
@@ -191,14 +183,6 @@ ResourceMonitor::~ResourceMonitor() {
     impl_ = nullptr;
 }
 
-const ResourceSample& ResourceMonitor::Latest() const {
-    return impl_->sample;
-}
-
-const ModelParkPolicy& ResourceMonitor::Policy() const {
-    return impl_->policy;
-}
-
 bool ResourceMonitor::Poll(uint64_t nowMs) {
     Impl& m = *impl_;
     if (m.hasPolled && nowMs >= m.lastPollMs &&
@@ -216,7 +200,6 @@ bool ResourceMonitor::Poll(uint64_t nowMs) {
     ms.dwLength = sizeof(ms);
     if (GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0) {
         s.valid = true;
-        s.memTotalBytes = ms.ullTotalPhys;
         s.memAvailBytes = ms.ullAvailPhys;
         const uint64_t used = ms.ullTotalPhys > ms.ullAvailPhys
                                   ? ms.ullTotalPhys - ms.ullAvailPhys
@@ -306,7 +289,6 @@ bool ResourceMonitor::ShouldResume(uint64_t nowMs, std::wstring* reason) const {
 
 void ResourceMonitor::OnParked(uint64_t nowMs) {
     Impl& m = *impl_;
-    m.parkedAtMs = nowMs;
     m.notBeforeMs = nowMs + m.policy.parkCooldownMs;
     m.parkStreak = 0;
     m.resumeStreak = 0;

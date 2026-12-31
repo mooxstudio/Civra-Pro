@@ -406,13 +406,6 @@ namespace civra
         if (hwnd_ && IsWindowVisible(hwnd_)) InvalidateRect(hwnd_, nullptr, FALSE);
     }
 
-    void ImePopup::SetHotkeyText(const std::wstring& hotkeyText) { hotkeyText_ = hotkeyText; }
-
-    bool ImePopup::IsVisible() const
-    {
-        return hwnd_ && IsWindow(hwnd_) && IsWindowVisible(hwnd_);
-    }
-
     void ImePopup::StopSpinTimer()
     {
         if (hwnd_ && IsWindow(hwnd_)) KillTimer(hwnd_, kSpinTimerId);
@@ -534,14 +527,13 @@ namespace civra
         hideTimer_ = 0;
         mode_ = Mode::Loading;
         text_.clear();
-        message_.clear();
         hover_ = false;
         loadingAngle_ = 0;
         ApplyLayoutAndShow();
         if (!XamlLoadingReady()) SetTimer(hwnd_, kSpinTimerId, kSpinTickMs, nullptr);
     }
 
-    void ImePopup::ShowRecording(const std::wstring& hotkeyText)
+    void ImePopup::ShowRecording()
     {
         CreateWindowIfNeeded();
         if (!hwnd_) return;
@@ -549,9 +541,7 @@ namespace civra
         KillTimer(hwnd_, kHideTimerId);
         hideTimer_ = 0;
         mode_ = Mode::Recording;
-        hotkeyText_ = hotkeyText;
         text_.clear();
-        message_.clear();
         hover_ = false;
         ApplyLayoutAndShow();
     }
@@ -595,7 +585,6 @@ namespace civra
         KillTimer(hwnd_, kHideTimerId);
         mode_ = Mode::Message;
         text_ = message;
-        message_ = message;
         hover_ = false;
         ApplyLayoutAndShow();
         SetTimer(hwnd_, kHideTimerId, kHideDelayMs, nullptr);

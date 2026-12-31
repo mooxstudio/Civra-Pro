@@ -36,19 +36,15 @@ namespace civra
         std::function<void()> onCommit;
 
         void SetDark(bool dark);
-        void SetHotkeyText(const std::wstring& hotkeyText);
 
         void ShowLoading();
-        void ShowRecording(const std::wstring& hotkeyText);
+        void ShowRecording();
         void UpdateRecordingText(const std::wstring& text);   // 录音/收尾阶段更新已识别文字（流式）
         void SetFinishing(const std::wstring& text);
         void ShowReady(const std::wstring& text);
         void ShowMessage(const std::wstring& message);
         void Hide();
         void Destroy();
-
-        bool IsVisible() const;
-        Mode CurrentMode() const { return mode_; }
 
     private:
         static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
@@ -73,8 +69,6 @@ namespace civra
         HWND hwnd_ = nullptr;
         Mode mode_ = Mode::Hidden;
         std::wstring text_;
-        std::wstring message_;
-        std::wstring hotkeyText_ = L"Alt + S";
         bool dark_ = false;
         bool hover_ = false;
         bool trackingMouse_ = false;

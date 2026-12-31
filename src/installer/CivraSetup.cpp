@@ -19,6 +19,7 @@
 // 用法：
 //   CivraSetup.exe                     图形界面
 //   CivraSetup.exe /S [/D=安装目录]    静默安装（也接受 /SILENT）
+//   CivraSetup.exe /CleanupDir="<目录>"  安装成功后删除应用内更新留下的临时目录（仅允许名为 update 的目录）
 //
 // 依赖：与 CivraSetup.exe 同目录的 payload.dat（由 package_installer.ps1 生成）。
 
@@ -32,6 +33,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -117,27 +119,12 @@ std::wstring ParentDir(const std::wstring& p)
     return pos == std::wstring::npos ? std::wstring() : p.substr(0, pos);
 }
 
-std::wstring KnownFolder(REFKNOWNFOLDERID id)
-{
-    PWSTR p = nullptr;
-    std::wstring r;
-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) r = p;
-    if (p) CoTaskMemFree(p);
-    return r;
-}
-
 std::wstring DefaultInstallDir()
 {
     std::wstring local = g_scope.localAppData;
-    if (local.empty()) local = KnownFolder(FOLDERID_LocalAppData);
+    if (local.empty()) local = KnownFolderPath(FOLDERID_LocalAppData);
     if (local.empty()) local = L"C:\\";
     return Join(Join(local, L"Programs"), L"Civra");
-}
-
-std::wstring TrimQuotes(const std::wstring& s)
-{
-    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') return s.substr(1, s.size() - 2);
-    return s;
 }
 
 // 去掉首尾的空白和引号：Start-Process 等工具会在命令行末尾补空格，
@@ -161,27 +148,6 @@ bool MakeDirs(const std::wstring& dir)
     return DirExists(dir);
 }
 
-bool RemoveTree(const std::wstring& dir)
-{
-    if (!DirExists(dir)) return true;
-    WIN32_FIND_DATAW fd = {};
-    HANDLE h = FindFirstFileW(Join(dir, L"*").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE)
-    {
-        do {
-            const std::wstring name = fd.cFileName;
-            if (name == L"." || name == L"..") continue;
-            const std::wstring full = Join(dir, name);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveTree(full);
-            else { SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL); DeleteFileW(full.c_str()); }
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-    SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
-    RemoveDirectoryW(dir.c_str());
-    return !DirExists(dir);
-}
-
 // 覆盖安装删旧目录时，进程刚被 Terminate，句柄释放有延迟，需要重试
 bool RemoveTreeRetry(const std::wstring& dir, int attempts = 20)
 {
@@ -194,6 +160,12 @@ bool RemoveTreeRetry(const std::wstring& dir, int attempts = 20)
 }
 
 bool ReadExact(HANDLE f, void* buf, DWORD bytes);
+
+bool IsPayloadMagic(const char* magic)
+{
+    return memcmp(magic, kPayloadMagic, 16) == 0 ||
+           memcmp(magic, kPayloadMagicUpdate, 16) == 0;
+}
 
 // 读取 payload 头部判断包类型：1 = 更新包（不含模型），0 = 完整安装包。
 bool ReadPayloadKind(const std::wstring& payloadPath, bool* isUpdate, std::wstring* error)
@@ -208,9 +180,7 @@ bool ReadPayloadKind(const std::wstring& payloadPath, bool* isUpdate, std::wstri
     char magic[16] = {};
     const bool got = ReadExact(f, magic, 16);
     CloseHandle(f);
-    if (!got ||
-        (memcmp(magic, kPayloadMagic, 16) != 0 &&
-         memcmp(magic, kPayloadMagicUpdate, 16) != 0))
+    if (!got || !IsPayloadMagic(magic))
     {
         *error = L"安装数据 payload.dat 已损坏（文件头不正确）。";
         return false;
@@ -264,6 +234,9 @@ bool RemoveTreeExceptModels(const std::wstring& dir)
             const std::wstring full = Join(dir, name);
             const bool isDir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (isDir && _wcsicmp(name.c_str(), L"models") == 0) continue;
+            // 应用内更新：update\ 里的安装程序正在运行（且解压目录也在其中），先保留，
+            // 安装成功后由 ScheduleCleanupDir 统一删除整个 update 临时目录。
+            if (isDir && _wcsicmp(name.c_str(), L"update") == 0) continue;
             if (isDir && _wcsicmp(name.c_str(), L"resources") == 0)
             {
                 WIN32_FIND_DATAW fd2 = {};
@@ -405,9 +378,7 @@ bool ExtractPayload(const std::wstring& payloadPath,
     *totalBytes = total;
 
     char magic[16] = {};
-    if (!ReadExact(f, magic, 16) ||
-        (memcmp(magic, kPayloadMagic, 16) != 0 &&
-         memcmp(magic, kPayloadMagicUpdate, 16) != 0))
+    if (!ReadExact(f, magic, 16) || !IsPayloadMagic(magic))
     {
         CloseHandle(f);
         *error = L"安装数据 payload.dat 已损坏（文件头不正确）。";
@@ -722,6 +693,84 @@ bool RefreshAutoStartPath(const std::wstring& dir)
            _wcsicmp(back.c_str(), cmd.c_str()) == 0;
 }
 
+// ---------------------------------------------------------------- 应用内更新临时目录清理
+//
+// 主程序在软件内下载/解压更新包后，以 /CleanupDir="<程序目录>\update" 启动安装程序。
+// 更新安装时 update\ 会被保留（当前安装程序正在里面运行），安装成功后这里安排一个
+// 隐藏的 cmd 进程：稍等安装程序退出后递归删除临时目录。主程序启动时也会再兜底清理一次。
+std::wstring g_cleanupDir;
+bool g_cleanupScheduled = false;
+
+// 从命令行里读取 /Name=值 或 /Name="带 空格 的值"（参数名不区分大小写）
+std::wstring ParseArgValue(const std::wstring& cmdline, const wchar_t* name)
+{
+    std::wstring lowerCmd = cmdline;
+    for (auto& c : lowerCmd) c = (wchar_t)towlower(c);
+    std::wstring lowerName = name;
+    for (auto& c : lowerName) c = (wchar_t)towlower(c);
+
+    const size_t p = lowerCmd.find(lowerName);
+    if (p == std::wstring::npos) return std::wstring();
+    size_t i = p + lowerName.size();
+    if (i >= cmdline.size()) return std::wstring();
+    if (cmdline[i] == L'"')
+    {
+        ++i;
+        const size_t end = cmdline.find(L'"', i);
+        if (end == std::wstring::npos) return std::wstring();
+        return cmdline.substr(i, end - i);
+    }
+    size_t end = i;
+    while (end < cmdline.size() && !std::iswspace(cmdline[end])) ++end;
+    return cmdline.substr(i, end - i);
+}
+
+// 只允许清理名为 update 的临时目录，避免提权后的安装程序被传入任意路径误删其它目录
+bool IsSafeCleanupDir(const std::wstring& dir)
+{
+    std::wstring d = dir;
+    while (!d.empty() && (d.back() == L'\\' || d.back() == L'/')) d.pop_back();
+    if (d.size() < 8 || d.find(L'"') != std::wstring::npos) return false;
+    return _wcsicmp(BaseName(d).c_str(), L"update") == 0;
+}
+
+void ScheduleCleanupDir()
+{
+    if (g_cleanupScheduled || g_cleanupDir.empty()) return;
+    if (!IsSafeCleanupDir(g_cleanupDir) || !DirExists(g_cleanupDir)) return;
+    g_cleanupScheduled = true;
+    Log(L"ScheduleCleanupDir: 安装成功，安排清理 " + g_cleanupDir);
+
+    wchar_t comspec[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"ComSpec", comspec, ARRAYSIZE(comspec));
+    const std::wstring cmdExe = (n > 0 && n < ARRAYSIZE(comspec)) ? std::wstring(comspec)
+                                                                 : std::wstring(L"cmd.exe");
+    // 路径通过环境变量传给子进程，命令文本本身不含用户路径，避免引号/特殊字符注入
+    SetEnvironmentVariableW(L"CIVRA_UPDATE_CLEANUP_DIR", g_cleanupDir.c_str());
+    const std::wstring cmd = L"\"" + cmdExe +
+        L"\" /d /s /c \"ping -n 3 127.0.0.1 >nul & rd /s /q \"%CIVRA_UPDATE_CLEANUP_DIR%\" 2>nul\"";
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi = {};
+    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+    mutableCmd.push_back(L'\0');
+    const BOOL started = CreateProcessW(cmdExe.c_str(), mutableCmd.data(), nullptr, nullptr, FALSE,
+                                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (started)
+    {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    }
+    else
+    {
+        Log(L"ScheduleCleanupDir: 启动清理进程失败");
+    }
+    SetEnvironmentVariableW(L"CIVRA_UPDATE_CLEANUP_DIR", nullptr);
+}
+
 // ---------------------------------------------------------------- 完整安装流程
 
 struct InstallOptions
@@ -733,7 +782,6 @@ struct InstallOptions
 
 // 快捷方式创建失败的数量：失败不阻断安装，但要把原因带回界面
 int  g_shortcutFailures = 0;
-bool g_certInstalled    = false;
 std::wstring g_certDetail;
 
 bool DoInstall(InstallOptions& opt, ProgressFn progress, std::wstring* error)
@@ -760,22 +808,24 @@ bool DoInstall(InstallOptions& opt, ProgressFn progress, std::wstring* error)
     KillRunningApp();
 
     std::wstring oldDir;
-    const bool hasOldReg = RegReadString(HKEY_CURRENT_USER, kUninstallKey,
-                                         L"InstallLocation", &oldDir) && !oldDir.empty();
+    const bool hasOldReg = ScopeReadString(g_scope, kUninstallKey,
+                                           L"InstallLocation", &oldDir) && !oldDir.empty();
 
     if (isUpdate)
     {
         // 更新包不带模型：优先覆盖注册表记录的原安装目录，安装时保留旧模型
-        if (hasOldReg && DirExists(oldDir) &&
-            (DirExists(Join(oldDir, kAppExe)) || DirExists(Join(oldDir, kLegacyAppExe))) &&
+        if (hasOldReg && DirExists(oldDir) && AppInstalledAt(oldDir) &&
             _wcsicmp(oldDir.c_str(), opt.installDir.c_str()) != 0)
         {
             Log(L"DoInstall: 更新包改用旧安装目录 " + oldDir);
             opt.installDir = oldDir;
         }
-        const bool targetInstalled =
-            DirExists(Join(opt.installDir, kAppExe)) ||
-            DirExists(Join(opt.installDir, kLegacyAppExe));
+        const bool targetInstalled = AppInstalledAt(opt.installDir);
+        const InstalledState targetState = DetectInstalledState(g_scope, opt.installDir);
+        Log(std::wstring(L"DoInstall: 目标目录已安装 = ") + (targetInstalled ? L"是" : L"否") +
+            L"，检测状态 = " + (targetState.action == InstallAction::Update ? L"更新" :
+                               targetState.action == InstallAction::Reinstall ? L"重新安装" : L"安装") +
+            L"，已安装版本 = " + targetState.versionText);
         if (!targetInstalled)
         {
             Log(L"DoInstall: 更新包目标目录没有旧版本");
@@ -810,8 +860,7 @@ bool DoInstall(InstallOptions& opt, ProgressFn progress, std::wstring* error)
             RemoveTreeRetry(oldDir);
         }
         // 目录里已有新版或旧版 exe 都算「已安装」（旧版本装的是 Civra.exe）
-        if (DirExists(Join(opt.installDir, kAppExe)) ||
-            DirExists(Join(opt.installDir, kLegacyAppExe)))
+        if (AppInstalledAt(opt.installDir))
         {
             if (progress) progress(0, L"清理旧版本…");
             Log(L"DoInstall: 覆盖安装，清理旧目录");
@@ -860,14 +909,14 @@ bool DoInstall(InstallOptions& opt, ProgressFn progress, std::wstring* error)
     const std::wstring unex = Join(opt.installDir, kUninstallerExe);
 
     if (progress) progress(100, L"安装代码签名证书…");
-    g_certInstalled = InstallCertificate(&g_certDetail);
-    Log(L"DoInstall: 证书安装 " + std::wstring(g_certInstalled ? L"成功" : L"失败") +
+    const bool certInstalled = InstallCertificate(&g_certDetail);
+    Log(L"DoInstall: 证书安装 " + std::wstring(certInstalled ? L"成功" : L"失败") +
         L" " + g_certDetail);
 
     if (progress) progress(100, L"创建快捷方式…");
     g_shortcutFailures = 0;
     const std::wstring programs = g_scope.programsDir.empty()
-                                ? KnownFolder(FOLDERID_Programs) : g_scope.programsDir;
+                                ? KnownFolderPath(FOLDERID_Programs) : g_scope.programsDir;
     if (!programs.empty())
     {
         const std::wstring group = Join(programs, kStartMenuGroup);
@@ -888,7 +937,7 @@ bool DoInstall(InstallOptions& opt, ProgressFn progress, std::wstring* error)
     if (opt.desktopShortcut)
     {
         const std::wstring desktop = g_scope.desktopDir.empty()
-                                   ? KnownFolder(FOLDERID_Desktop) : g_scope.desktopDir;
+                                   ? KnownFolderPath(FOLDERID_Desktop) : g_scope.desktopDir;
         if (!desktop.empty())
         {
             DeleteFileW(Join(desktop, L"Civra.lnk").c_str());
@@ -929,6 +978,7 @@ enum : UINT
     IDC_BROWSE      = 1001,
     IDC_CHK_DESKTOP = 1002,
     IDC_CHK_LAUNCH  = 1003,
+    IDC_EDIT_PATH   = 1004,
 };
 
 // ---------------------------------------------------------------- 单实例
@@ -983,9 +1033,37 @@ struct UiState
 
     bool installing = false;
     bool finished   = false;
+    InstallAction action = InstallAction::Install;   // 当前检测到的安装动作（安装/更新/重新安装）
 };
 
 UiState g_ui;
+
+const wchar_t* ActionLabel(InstallAction a)
+{
+    switch (a)
+    {
+    case InstallAction::Update:    return L"更新";
+    case InstallAction::Reinstall: return L"重新安装";
+    default:                       return L"安装";
+    }
+}
+
+std::wstring StateStatusText(const InstalledState& st)
+{
+    switch (st.action)
+    {
+    case InstallAction::Update:
+        if (!st.versionText.empty())
+            return L"检测到旧版本 " + st.versionText + L"，将更新到 " + VersionDisplay() + L"。";
+        return L"检测到已安装的旧版本，将更新到 " + VersionDisplay() + L"。";
+    case InstallAction::Reinstall:
+        if (!st.versionText.empty())
+            return L"已安装 " + st.versionText + L"，将重新安装 " + VersionDisplay() + L"。";
+        return L"已安装当前或更新版本，将重新安装 " + VersionDisplay() + L"。";
+    default:
+        return L"未检测到已安装的 Civra Pro，将安装 " + VersionDisplay() + L"。";
+    }
+}
 
 int Scale(HWND hwnd, int v)
 {
@@ -997,6 +1075,23 @@ int Scale(HWND hwnd, int v)
 void SetStatus(const std::wstring& text)
 {
     if (g_ui.status) SetWindowTextW(g_ui.status, text.c_str());
+}
+
+// 根据当前安装路径重新检测状态：未安装 -> 安装；旧版本 -> 更新；当前/更新版本 -> 重新安装
+void RefreshActionState(HWND hwnd)
+{
+    if (g_ui.installing || g_ui.finished) return;
+    wchar_t buf[MAX_PATH * 2] = {};
+    if (g_ui.editPath) GetWindowTextW(g_ui.editPath, buf, ARRAYSIZE(buf));
+    std::wstring dir = CleanPath(buf);
+    while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
+    if (dir.empty()) dir = DefaultInstallDir();
+
+    const InstalledState st = DetectInstalledState(g_scope, dir);
+    g_ui.action = st.action;
+    if (g_ui.btnOk) SetWindowTextW(g_ui.btnOk, ActionLabel(st.action));
+    if (g_ui.status && !g_ui.installing && !g_ui.finished)
+        SetStatus(StateStatusText(st));
 }
 
 // 进度回调在工作线程里，只能 Post 给界面线程处理
@@ -1040,6 +1135,7 @@ void PickFolder(HWND hwnd)
         if (BaseName(dir) != L"Civra") dir = Join(dir, L"Civra");
         g_ui.installDir = dir;
         SetWindowTextW(g_ui.editPath, dir.c_str());
+        RefreshActionState(hwnd);
     }
     CoTaskMemFree(pidl);
 }
@@ -1071,7 +1167,7 @@ void StartInstall(HWND hwnd)
     EnableWindow(g_ui.btnOk, FALSE);
     // 解包过程中点「取消」本来也不响应（见 IDCANCEL 分支），干脆按真实状态显示成禁用
     EnableWindow(g_ui.btnCancel, FALSE);
-    SetStatus(L"开始安装…");
+    SetStatus(std::wstring(L"开始") + ActionLabel(g_ui.action) + L"…");
 
     HANDLE t = CreateThread(nullptr, 0, InstallThread, &g_ui.opt, 0, nullptr);
     if (t) CloseHandle(t);
@@ -1106,6 +1202,7 @@ void LaunchInstalledApp()
 // 点「完成」、按回车、点窗口的 × 都走这里，行为保持一致。
 void FinishAndClose(HWND hwnd)
 {
+    ScheduleCleanupDir();
     LaunchInstalledApp();
     DestroyWindow(hwnd);
 }
@@ -1119,9 +1216,10 @@ void OnDone(HWND hwnd, bool ok, std::wstring* error)
         g_ui.finished = true;
         SendMessageW(g_ui.progress, PBM_SETPOS, 100, 0);
 
-        std::wstring status = g_ui.opt.launchAfter
-                            ? L"安装完成。点「完成」后打开 Civra Pro。"
-                            : L"安装完成。";
+        std::wstring status = std::wstring(ActionLabel(g_ui.action)) +
+                            (g_ui.opt.launchAfter
+                            ? L"完成。点「完成」后打开 Civra Pro。"
+                            : L"完成。");
         if (g_certStores == 0)
             status += L"（证书没装上：请右键安装程序「以管理员身份运行」后重试）";
         else if (g_certStores < g_certTargets)
@@ -1141,7 +1239,7 @@ void OnDone(HWND hwnd, bool ok, std::wstring* error)
     else
     {
         const std::wstring msg = error ? *error : L"安装失败。";
-        SetStatus(L"安装失败，详见提示对话框。");
+        SetStatus(std::wstring(ActionLabel(g_ui.action)) + L"失败，详见提示对话框。");
         MessageBoxW(hwnd, msg.c_str(), L"安装 Civra Pro", MB_ICONERROR | MB_OK);
 
         EnableWindow(g_ui.editPath, TRUE);
@@ -1193,7 +1291,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_ui.editPath = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", g_ui.installDir.c_str(),
                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
                                         pad, pad + Scale(hwnd, 88), W - pad * 2 - Scale(hwnd, 92),
-                                        Scale(hwnd, 26), hwnd, nullptr, nullptr, nullptr);
+                                        Scale(hwnd, 26), hwnd, (HMENU)IDC_EDIT_PATH, nullptr, nullptr);
         SendMessageW(g_ui.editPath, WM_SETFONT, (WPARAM)g_ui.font, TRUE);
 
         g_ui.btnBrowse = CreateWindowExW(0, L"BUTTON", L"浏览…",
@@ -1244,14 +1342,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         SendMessageW(g_ui.btnOk, WM_SETFONT, (WPARAM)g_ui.font, TRUE);
         SendMessageW(g_ui.btnCancel, WM_SETFONT, (WPARAM)g_ui.font, TRUE);
 
-        const std::wstring iconPath = Join(ExeDir(), L"CivraSetup.exe");
-        (void)iconPath;
         HICON icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
         if (icon)
         {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)icon);
             SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)icon);
         }
+        RefreshActionState(hwnd);
         return 0;
     }
     case WM_APP_PROGRESS:
@@ -1267,6 +1364,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_COMMAND:
     {
         const int id = LOWORD(wp);
+        if (id == IDC_EDIT_PATH && HIWORD(wp) == EN_CHANGE)
+        {
+            RefreshActionState(hwnd);
+            return 0;
+        }
         if (id == IDOK)
         {
             if (g_ui.finished) FinishAndClose(hwnd);     // 「完成」= 落盘 + 按勾选打开主程序
@@ -1362,6 +1464,7 @@ int RunSilent(const std::wstring& dir, bool desktop)
         Log(L"RunSilent: 安装失败 -> " + error);
         return 2;
     }
+    ScheduleCleanupDir();
     Log(L"RunSilent: 安装成功");
     return 0;
 }
@@ -1377,6 +1480,23 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     std::wstring cmdline = GetCommandLineW();
     Log(L"wWinMain: cmdline = " + cmdline);
     Log(L"wWinMain: exeDir = " + ExeDir());
+
+    // 应用内更新传入的临时 update 目录（仅在安装成功后清理）
+    const std::wstring cleanupArg = ParseArgValue(cmdline, L"/CleanupDir=");
+    if (!cleanupArg.empty())
+    {
+        if (IsSafeCleanupDir(cleanupArg))
+        {
+            g_cleanupDir = cleanupArg;
+            while (!g_cleanupDir.empty() && (g_cleanupDir.back() == L'\\' || g_cleanupDir.back() == L'/'))
+                g_cleanupDir.pop_back();
+            Log(L"wWinMain: cleanupDir = " + g_cleanupDir);
+        }
+        else
+        {
+            Log(L"wWinMain: 忽略不安全的 cleanupDir = " + cleanupArg);
+        }
+    }
 
     const bool silent = cmdline.find(L"/S") != std::wstring::npos ||
                         cmdline.find(L"/s") != std::wstring::npos;

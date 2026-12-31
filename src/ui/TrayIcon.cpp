@@ -81,7 +81,6 @@ namespace civra
             Shell_NotifyIconW(NIM_DELETE, &nid);
         }
         added_ = false;
-        menuOpen_ = false;
     }
 
     void TrayIcon::ReloadText()
@@ -208,11 +207,9 @@ namespace civra
         SetMenuDefaultItem(menu, kCmdShow, FALSE);
 
         // 托盘菜单必须先把归属窗口设为前台，否则点菜单外面不会自动收起
-        menuOpen_ = true;
         SetForegroundWindow(mainWnd_);
         const UINT cmd = (UINT)TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                                               screenPt.x, screenPt.y, 0, mainWnd_, nullptr);
-        menuOpen_ = false;
         PostMessageW(mainWnd_, WM_NULL, 0, 0);
         DestroyMenu(menu);
 

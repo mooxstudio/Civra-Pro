@@ -54,7 +54,6 @@ namespace civra
         HWND mainWnd_ = nullptr;
         HICON icon_ = nullptr;
         bool  added_ = false;
-        bool  menuOpen_ = false;
         POINT lastIconPt_{ 0, 0 };   // 右键菜单定位：最近一次托盘回调带过来的坐标
     };
 }

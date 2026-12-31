@@ -105,13 +105,19 @@
 
                         <StackPanel Spacing="8">
                             <TextBlock x:Name="QuickReplyHeader" Text="快捷回复" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                            <TextBlock x:Name="QuickReplyHint" Text="按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
+                            <TextBlock x:Name="QuickReplyHint" Text="按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。点击“+”可添加快捷回复（默认 Alt + 6 ~ Alt + 9、Alt + 0，最多 5 条）。" TextWrapping="Wrap" FontSize="12" Opacity="0.75" />
                             <Grid ColumnSpacing="8" RowSpacing="8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
@@ -128,8 +134,34 @@
                                 <TextBox x:Name="QuickReplyTextBox4" Grid.Row="3" Grid.Column="1" Tag="3" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
                                 <Button x:Name="QuickReplyHotkeyButton5" Grid.Row="4" Grid.Column="0" Content="Alt + 5" MinWidth="140" Tag="4" Click="QuickReplyHotkeyButton_Click" />
                                 <TextBox x:Name="QuickReplyTextBox5" Grid.Row="4" Grid.Column="1" Tag="4" MaxLength="200" PlaceholderText="快捷回复内容" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyHotkeyButton6" Grid.Row="5" Grid.Column="0" Content="Alt + 6" MinWidth="140" Tag="5" Visibility="Collapsed" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox6" Grid.Row="5" Grid.Column="1" Tag="5" MaxLength="200" PlaceholderText="快捷回复内容" Visibility="Collapsed" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyDeleteButton6" Grid.Row="5" Grid.Column="2" Tag="5" Visibility="Collapsed" Padding="8,6" Click="QuickReplyDeleteButton_Click">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </Button>
+                                <Button x:Name="QuickReplyHotkeyButton7" Grid.Row="6" Grid.Column="0" Content="Alt + 7" MinWidth="140" Tag="6" Visibility="Collapsed" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox7" Grid.Row="6" Grid.Column="1" Tag="6" MaxLength="200" PlaceholderText="快捷回复内容" Visibility="Collapsed" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyDeleteButton7" Grid.Row="6" Grid.Column="2" Tag="6" Visibility="Collapsed" Padding="8,6" Click="QuickReplyDeleteButton_Click">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </Button>
+                                <Button x:Name="QuickReplyHotkeyButton8" Grid.Row="7" Grid.Column="0" Content="Alt + 8" MinWidth="140" Tag="7" Visibility="Collapsed" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox8" Grid.Row="7" Grid.Column="1" Tag="7" MaxLength="200" PlaceholderText="快捷回复内容" Visibility="Collapsed" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyDeleteButton8" Grid.Row="7" Grid.Column="2" Tag="7" Visibility="Collapsed" Padding="8,6" Click="QuickReplyDeleteButton_Click">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </Button>
+                                <Button x:Name="QuickReplyHotkeyButton9" Grid.Row="8" Grid.Column="0" Content="Alt + 9" MinWidth="140" Tag="8" Visibility="Collapsed" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox9" Grid.Row="8" Grid.Column="1" Tag="8" MaxLength="200" PlaceholderText="快捷回复内容" Visibility="Collapsed" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyDeleteButton9" Grid.Row="8" Grid.Column="2" Tag="8" Visibility="Collapsed" Padding="8,6" Click="QuickReplyDeleteButton_Click">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </Button>
+                                <Button x:Name="QuickReplyHotkeyButton10" Grid.Row="9" Grid.Column="0" Content="Alt + 0" MinWidth="140" Tag="9" Visibility="Collapsed" Click="QuickReplyHotkeyButton_Click" />
+                                <TextBox x:Name="QuickReplyTextBox10" Grid.Row="9" Grid.Column="1" Tag="9" MaxLength="200" PlaceholderText="快捷回复内容" Visibility="Collapsed" TextChanged="QuickReplyTextBox_TextChanged" />
+                                <Button x:Name="QuickReplyDeleteButton10" Grid.Row="9" Grid.Column="2" Tag="9" Visibility="Collapsed" Padding="8,6" Click="QuickReplyDeleteButton_Click">
+                                    <FontIcon Glyph="&#xE74D;" FontSize="14" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </Button>
                             </Grid>
                             <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button x:Name="QuickReplyAddButton" Content="+" MinWidth="40" Click="QuickReplyAddButton_Click" />
                                 <Button x:Name="QuickReplyResetButton" Content="恢复默认" Click="QuickReplyResetButton_Click" />
                             </StackPanel>
                             <TextBlock x:Name="QuickReplyStatus" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCriticalBrush}" />

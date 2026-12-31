@@ -89,58 +89,6 @@ std::wstring DirName(const std::wstring& p)
     return pos == std::wstring::npos ? p : p.substr(0, pos);
 }
 
-std::wstring BaseName(const std::wstring& p)
-{
-    size_t pos = p.find_last_of(L"\\/");
-    return pos == std::wstring::npos ? p : p.substr(pos + 1);
-}
-
-std::wstring KnownFolder(REFKNOWNFOLDERID id)
-{
-    PWSTR p = nullptr;
-    std::wstring r;
-    if (SUCCEEDED(SHGetKnownFolderPath(id, 0, nullptr, &p)) && p) r = p;
-    if (p) CoTaskMemFree(p);
-    return r;
-}
-
-// 递归删除目录（只读属性也清掉）。返回是否删干净。
-bool RemoveTree(const std::wstring& dir)
-{
-    if (!DirExists(dir)) return true;
-
-    WIN32_FIND_DATAW fd = {};
-    HANDLE h = FindFirstFileW(Join(dir, L"*").c_str(), &fd);
-    if (h != INVALID_HANDLE_VALUE)
-    {
-        do {
-            const std::wstring name = fd.cFileName;
-            if (name == L"." || name == L"..") continue;
-            const std::wstring full = Join(dir, name);
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-            {
-                RemoveTree(full);
-            }
-            else
-            {
-                SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
-                DeleteFileW(full.c_str());
-            }
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
-    }
-
-    SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
-    RemoveDirectoryW(dir.c_str());
-    return !DirExists(dir);
-}
-
-bool FileExists(const std::wstring& p)
-{
-    const DWORD a = GetFileAttributesW(p.c_str());
-    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
-}
-
 // 删单个文件：资源管理器偶尔会短暂占用 .lnk（链接跟踪），重试几次更稳。
 bool DeleteFileRetry(const std::wstring& path, int attempts = 10)
 {
@@ -148,10 +96,10 @@ bool DeleteFileRetry(const std::wstring& path, int attempts = 10)
     {
         SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
         if (DeleteFileW(path.c_str())) return true;
-        if (!FileExists(path)) return true;
+        if (!FileExistsPath(path)) return true;
         Sleep(150);
     }
-    return !FileExists(path);
+    return !FileExistsPath(path);
 }
 
 // 删目录树：同上，带重试。
@@ -205,18 +153,12 @@ void WaitForProcessExit(DWORD pid, DWORD timeoutMs)
 
 // ---------------------------------------------------------------- 注册表清理
 
-void DeleteRegTree(HKEY root, const wchar_t* sub)
-{
-    // RegDeleteTree 需要 Vista+；老系统上退化为 SHDeleteKey
-    if (RegDeleteTreeW(root, sub) != ERROR_SUCCESS) SHDeleteKeyW(root, sub);
-}
-
 void CleanRegistry()
 {
     ScopeDeleteTree(g_scope, kUninstallKey);
     ScopeDeleteTree(g_scope, kAppPathsKey);
     ScopeDeleteTree(g_scope, kLegacyAppPathsKey);   // 旧版本名（Civra.exe）
-    ScopeDeleteTree(g_scope, L"Software\\civra");
+    ScopeDeleteTree(g_scope, kAppRegKey);
     // 开机自启动：只删自己那一个值，Run 键本身是系统的，不能整键删。
     // StartupApproved 里的禁用标记也一起清掉，不然重装后还会显示成「已禁用」。
     ScopeDeleteValue(g_scope, kRunKey, kAutoStartValueName);
@@ -285,7 +227,7 @@ int DeleteCertificate()
 void DeleteShortcuts()
 {
     const std::wstring startMenu = g_scope.programsDir.empty()
-                                 ? KnownFolder(FOLDERID_Programs) : g_scope.programsDir;
+                                 ? KnownFolderPath(FOLDERID_Programs) : g_scope.programsDir;
     if (!startMenu.empty())
     {
         const std::wstring groupDir = Join(startMenu, kStartMenuGroup);
@@ -296,7 +238,7 @@ void DeleteShortcuts()
     }
 
     const std::wstring desktop = g_scope.desktopDir.empty()
-                               ? KnownFolder(FOLDERID_Desktop) : g_scope.desktopDir;
+                               ? KnownFolderPath(FOLDERID_Desktop) : g_scope.desktopDir;
     if (!desktop.empty())
     {
         DeleteFileRetry(Join(desktop, L"Civra Pro.lnk"));
@@ -305,7 +247,7 @@ void DeleteShortcuts()
         DeleteFileRetry(Join(desktop, L"卸载 Civra.lnk"));
     }
 
-    const std::wstring pubDesktop = KnownFolder(FOLDERID_PublicDesktop);
+    const std::wstring pubDesktop = KnownFolderPath(FOLDERID_PublicDesktop);
     if (!pubDesktop.empty())
     {
         DeleteFileRetry(Join(pubDesktop, L"Civra Pro.lnk"));
@@ -368,10 +310,8 @@ int RunCleanup(const std::wstring& installDir, DWORD parentPid)
 
     RemoveInstallDir(installDir);
 
-    // 自己（%TEMP% 副本）自删
-    if (!selfTemp.empty() || selfInsideTarget == false)
+    // 自己（%TEMP% 副本或原 exe）自删：用 ping 代替 timeout，timeout 在某些没有控制台的场景下会立即返回
     {
-        // 用 ping 代替 timeout：timeout 在某些没有控制台的场景下会立即返回
         std::wstring cmd = L"cmd.exe /c ping -n 3 127.0.0.1 >nul & del /f /q \"" + self + L"\"";
         STARTUPINFOW si = { sizeof(si) };
         si.dwFlags = STARTF_USESHOWWINDOW;
@@ -435,13 +375,15 @@ bool RelaunchFromTemp(const std::wstring& installDir)
 
     if (!CopyFileW(self.c_str(), copy.c_str(), FALSE)) return false;
 
-    wchar_t cmd[2048] = {};
-    swprintf_s(cmd, L"\"%s\" --run \"%s\" %lu",
-               copy.c_str(), installDir.c_str(), (unsigned long)GetCurrentProcessId());
+    // 动态拼接命令行：安装目录较长时固定缓冲区会触发 swprintf_s 无效参数处理直接崩溃
+    const std::wstring cmd = L"\"" + copy + L"\" --run \"" + installDir + L"\" " +
+                             std::to_wstring(GetCurrentProcessId());
+    std::vector<wchar_t> mutableCmd(cmd.begin(), cmd.end());
+    mutableCmd.push_back(L'\0');
 
     STARTUPINFOW si = { sizeof(si) };
     PROCESS_INFORMATION pi = {};
-    if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+    if (!CreateProcessW(nullptr, mutableCmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
         return false;
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);

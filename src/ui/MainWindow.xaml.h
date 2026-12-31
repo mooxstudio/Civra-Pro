@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -66,6 +67,8 @@ namespace winrt::CivraWinUI::implementation
         void ImeHotkeyResetButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void QuickReplyHotkeyButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void QuickReplyTextBox_TextChanged(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::Controls::TextChangedEventArgs const& e);
+        void QuickReplyAddButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
+        void QuickReplyDeleteButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void QuickReplyResetButton_Click(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::RoutedEventArgs const& e);
         void RootGrid_KeyDown(winrt::Windows::Foundation::IInspectable const& sender, winrt::Microsoft::UI::Xaml::Input::KeyRoutedEventArgs const& e);
 
@@ -104,7 +107,6 @@ namespace winrt::CivraWinUI::implementation
         void SetStatus(const std::wstring& text);
         void SetBusy(bool busy);
         void AppendResult(const std::wstring& text);
-        void SetModelReady(bool ready);
         void SetButtonsEnabled(bool enabled);
         void ShowInfo(const std::wstring& text);
         // 正文下方附一行「官网：<可点击地址>」的提示框（关于 / 更新提示用）
@@ -169,8 +171,10 @@ namespace winrt::CivraWinUI::implementation
         void ReleaseImeModifiersForInjection();
         void ResetQuickReplyDefaults();
         int QuickReplyIndexFromSender(winrt::Windows::Foundation::IInspectable const& sender);
+        int QuickReplyActiveCount() const { return kImeQuickReplyBaseCount + imeQuickReplyExtraCount_; }
         winrt::Microsoft::UI::Xaml::Controls::Button QuickReplyHotkeyButtonAt(int index);
         winrt::Microsoft::UI::Xaml::Controls::TextBox QuickReplyTextBoxAt(int index);
+        winrt::Microsoft::UI::Xaml::Controls::Button QuickReplyDeleteButtonAt(int index);
 
         // ---- 路径/模型 ----
         std::wstring FindProjectRoot();
@@ -187,10 +191,16 @@ namespace winrt::CivraWinUI::implementation
         bool sponsorImageLoading_ = false;
         bool sponsorImageLoaded_ = false;
 
-        // ---- 联网版本校验（后台线程，失败即忽略）----
+        // ---- 软件内更新（GitHub Releases，网络/下载/解压在后台线程执行）----
         void StartUpdateCheck(bool manual);
-        void OnUpdateChecked(bool manual, bool reachable, int httpStatus,
-                             const update_check::RemoteVersion& remote, bool newer);
+        void OnUpdateChecked(bool manual, const update_check::RemoteVersion& remote);
+        void ShowUpdateDialog(const update_check::RemoteVersion& remote, bool newer);
+        void BeginInAppUpdate(const update_check::RemoteVersion& remote,
+                              winrt::Microsoft::UI::Xaml::Controls::ContentDialog const& dlg,
+                              winrt::Microsoft::UI::Xaml::Controls::TextBlock const& progressText,
+                              winrt::Microsoft::UI::Xaml::Controls::ProgressBar const& progressBar);
+        std::wstring UpdateFolder() const;
+        void CleanupUpdateFolderAsync();
 
         // ---- 状态 ----
         static MainWindow* s_instance;
@@ -219,8 +229,6 @@ namespace winrt::CivraWinUI::implementation
         std::wstring stopFile_;
         std::vector<std::wstring> modelFiles_;
 
-        bool modelReady_ = false;
-
         int micDevice_ = -1;          // -1 = 系统默认
         int sensitivity_ = 1;         // 0=严格 1=标准 2=灵敏
         int language_ = 0;            // 0=自动，i>=1 = AsrLanguageTable()[i-1]
@@ -244,11 +252,14 @@ namespace winrt::CivraWinUI::implementation
         bool serveModelLoaded_ = false;      // 服务端模型是否已加载（MODELSTATE loaded）
         bool serveMicOpen_ = false;          // 服务端麦克风是否已打开（MICSTATE open）
         std::thread worker_;
+        uint64_t workerGen_ = 0;   // 麦克风/文件识别会话代号：服务重启或新会话后丢弃旧的排队回调
         bool recognizing_ = false;
         uint64_t micPressTick_ = 0;            // 本次按住的时间点，用于识别重复/残留手势
         bool dialogOpen_ = false;              // 提示框是否正在显示（ContentDialog 不可重入）
         std::atomic<bool> updateChecking_{ false };   // 版本校验是否在进行中（避免并发/重复请求）
         std::atomic<bool> updateManualWanted_{ false };  // 校验进行中用户又点了「检查更新」，结果要回显
+        bool updateDownloading_ = false;              // 更新对话框正在下载/解压/启动安装程序
+        std::shared_ptr<std::atomic<bool>> updateCancel_;  // 取消下载标记（工作线程与界面线程共享）
 
         // ---- 侧载输入法状态 ----
         // Preparing：已发起识别，等待「模型加载完成 + 麦克风打开」两个信号，浮窗显示加载图标
@@ -260,14 +271,25 @@ namespace winrt::CivraWinUI::implementation
         UINT imeHotkeyVk_ = 'S';
         bool imeHotkeyRegistered_ = false;
         bool imeHotkeyCapture_ = false;
-        int imeHotkeyCaptureSlot_ = -1;   // 正在捕获的快捷键：0=语音输入，1~5=快捷回复
+        int imeHotkeyCaptureSlot_ = -1;   // 正在捕获的快捷键：0=语音输入，1~10=快捷回复
         bool imeHotkeyHeld_ = false;      // 快捷键当前是否处于按住状态（按住说话）
 
-        static constexpr int kImeQuickReplyCount = 5;
-        std::wstring imeQuickReplies_[kImeQuickReplyCount];
-        UINT imeQuickReplyMods_[kImeQuickReplyCount] = { MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT };
-        UINT imeQuickReplyVk_[kImeQuickReplyCount] = { '1', '2', '3', '4', '5' };
-        bool imeQuickReplyRegistered_[kImeQuickReplyCount] = { false, false, false, false, false };
+        static constexpr int kImeQuickReplyBaseCount = 5;   // 内置快捷回复（不可删除）
+        static constexpr int kImeQuickReplyMaxExtra = 5;    // 用户最多可新增的快捷回复数量
+        static constexpr int kImeQuickReplyMaxCount = kImeQuickReplyBaseCount + kImeQuickReplyMaxExtra;
+        int imeQuickReplyExtraCount_ = 0;                   // 当前用户已新增的数量（0~5）
+        std::wstring imeQuickReplies_[kImeQuickReplyMaxCount];
+        UINT imeQuickReplyMods_[kImeQuickReplyMaxCount] = {
+            MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT,
+            MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT, MOD_ALT
+        };
+        UINT imeQuickReplyVk_[kImeQuickReplyMaxCount] = {
+            '1', '2', '3', '4', '5', '6', '7', '8', '9', '0'
+        };
+        bool imeQuickReplyRegistered_[kImeQuickReplyMaxCount] = {
+            false, false, false, false, false,
+            false, false, false, false, false
+        };
         std::wstring imeStopFile_;
         std::wstring imeText_;
         std::wstring imePartial_;   // 当前语音段流式识别中的临时文字

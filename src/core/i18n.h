@@ -25,10 +25,6 @@ enum Lang { ZH_CN = 0, EN_US = 1 };
 // 载入语言库：dir = locales 目录，lang = 目标语言。文件缺失时退回原文（等同中文）。
 bool Load(const std::wstring& dir, Lang lang);
 
-// 当前语言（Load 成功后生效）
-Lang Current();
-void SetCurrent(Lang lang);
-
 // 语言代码 / 名称："zh-CN" / "en-US"
 const wchar_t* Code(Lang lang);
 bool FromCode(const std::wstring& code, Lang* out);

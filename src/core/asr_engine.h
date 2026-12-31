@@ -42,9 +42,6 @@ std::vector<GpuDeviceInfo> EngineListGpuDevices();
 // 只枚举某个后端的设备：Auto = 全部，Cuda / Vulkan = 该后端，None = 空。
 std::vector<GpuDeviceInfo> EngineListGpuDevicesByBackend(GpuBackend backend);
 
-// 该后端在本机是否可用（CUDA 需要本程序带 CUDA 后端且驱动支持）。
-bool EngineGpuBackendAvailable(GpuBackend backend);
-
 // CUDA 不可用的原因，供界面显示一句可执行的提示。
 // code 为空表示无需提示：CUDA 正常，或本机根本没有 NVIDIA 显卡。
 struct GpuDiagnostic {
@@ -155,9 +152,6 @@ inline const AsrLanguageInfo* AsrLanguageTable(int* count) {
     if (count) *count = (int)(sizeof(kTable) / sizeof(kTable[0]));
     return kTable;
 }
-
-// 常用语言条数（菜单分级用）
-inline int AsrCommonLanguageCount() { return 10; }
 
 class AsrEngine {
 public:

@@ -13,10 +13,20 @@
 #include <cstdlib>
 #include <memory>
 #include <shlobj.h>
+#include <tlhelp32.h>
 #include <cwctype>
 
-// IWindowNative：从 XAML Window 拿到 HWND（托盘图标的消息目标、显隐控制都靠它）
-#include <microsoft.ui.xaml.window.h>
+// IWindowNative：从 XAML Window 拿到 HWND（托盘图标的消息目标、显隐控制都靠它）。
+// 该接口原本由 Windows App SDK NuGet 包里的 <microsoft.ui.xaml.window.h> 提供；
+// 该包头文件不在 Windows SDK 中，依赖 NuGet 生成的包含路径，编辑器/未恢复 NuGet 时会
+// 报“无法打开源文件”。这里声明所需的最小原生 COM 接口，IID 与 vtable 布局与 SDK 头文件
+// 完全一致，QueryInterface 行为与原来 try_as<::IWindowNative>() 相同，且不再依赖该头文件。
+#ifndef __IWindowNative_INTERFACE_DEFINED__
+struct __declspec(uuid("EECDBF0E-BAE9-4CB6-A68E-9598E1CB57BB")) IWindowNative : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE get_WindowHandle(HWND* hWnd) = 0;
+};
+#endif
 
 using namespace winrt;
 using namespace winrt::Microsoft::UI::Xaml;
@@ -96,6 +106,46 @@ namespace
         std::wstring r = s;
         for (auto& c : r) c = (wchar_t)towlower(c);
         return r;
+    }
+
+    // 字节数 -> 便于阅读的大小文本（更新下载进度用）
+    std::wstring FormatSize(unsigned long long bytes)
+    {
+        wchar_t buf[64] = {};
+        if (bytes >= 1024ULL * 1024ULL * 1024ULL)
+            swprintf_s(buf, L"%.2f GB", (double)bytes / (1024.0 * 1024.0 * 1024.0));
+        else if (bytes >= 1024ULL * 1024ULL)
+            swprintf_s(buf, L"%.1f MB", (double)bytes / (1024.0 * 1024.0));
+        else if (bytes >= 1024ULL)
+            swprintf_s(buf, L"%.1f KB", (double)bytes / 1024.0);
+        else
+            swprintf_s(buf, L"%llu B", bytes);
+        return buf;
+    }
+
+    // 是否有安装程序进程正在运行（应用内更新的 CivraSetup-<版本>-update.exe）。
+    // 安装程序等待用户点击期间，update\ 里的 payload.dat 还没有被占用，
+    // 旧版本若被重新打开，启动清理不能把正在使用的更新包删掉。
+    bool IsInstallerProcessRunning()
+    {
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap == INVALID_HANDLE_VALUE) return false;
+        bool running = false;
+        PROCESSENTRY32W pe = {};
+        pe.dwSize = sizeof(pe);
+        if (Process32FirstW(snap, &pe))
+        {
+            do
+            {
+                if (_wcsnicmp(pe.szExeFile, L"CivraSetup", 10) == 0)
+                {
+                    running = true;
+                    break;
+                }
+            } while (Process32NextW(snap, &pe));
+        }
+        CloseHandle(snap);
+        return running;
     }
 
     // 把 full 表示为相对 base 的路径（统一用反斜杠、不区分大小写）。
@@ -181,16 +231,9 @@ namespace
 
     const wchar_t* kRegKey = L"Software\\civra\\recognize_gui";
 
-    // 版本校验地址：只取正文里的 ProVersion 一行与本地版本比较，不做其它请求
-    const wchar_t* kUpdateUrl = L"https://mooxstudio.rth1.xyz/Version";
-
     // 官网地址：关于提示里作为可点击链接，点击后交给系统默认浏览器
     const wchar_t* kWebsiteUrl = L"https://mooxstudio.rth1.xyz";
     const wchar_t* kWebsiteDisplay = L"mooxstudio.rth1.xyz";
-
-    // 下载页地址：发现新版本时作为可点击链接（版本校验地址 kUpdateUrl 保持不变）
-    const wchar_t* kDownloadUrl = L"https://mooxstudio.rth1.xyz/download";
-    const wchar_t* kDownloadDisplay = L"mooxstudio.rth1.xyz/download";
 
     constexpr int kImeHotkeyId = 0x4D49;
     constexpr int kImeQuickReplyIdBase = 0x4D4A;
@@ -198,7 +241,16 @@ namespace
         L"好的", L"收到", L"谢谢", L"太棒了", L"在忙，稍后联系"
     };
     static_assert(sizeof(kDefaultQuickReplies) / sizeof(kDefaultQuickReplies[0]) == 5,
-                  "quick reply defaults must match MainWindow::kImeQuickReplyCount");
+                  "quick reply defaults must match MainWindow::kImeQuickReplyBaseCount");
+
+    // 快捷回复默认按键：内置 1~5，用户新增的为 6、7、8、9、0（均配 Alt）
+    const UINT kExtraQuickReplyVks[5] = { '6', '7', '8', '9', '0' };
+
+    UINT QuickReplyDefaultVk(int index)
+    {
+        if (index < 5) return (UINT)('1' + index);
+        return kExtraQuickReplyVks[(index - 5) % 5];
+    }
     constexpr UINT kMsgImeCommit = WM_APP + 60;
     constexpr UINT kMsgImeCancel = WM_APP + 61;
     constexpr UINT kMsgImeCaptureKey = WM_APP + 62;
@@ -256,22 +308,9 @@ namespace
         return r == ERROR_SUCCESS;
     }
 
-    std::wstring RegReadString(const wchar_t* name)
-    {
-        // 缓冲区要够大：模型路径（尤其含中文目录）很容易超过 128 个字符
-        wchar_t buf[1024] = {};
-        HKEY hk = NULL;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, kRegKey, 0, KEY_READ, &hk) != ERROR_SUCCESS) return L"";
-        DWORD size = sizeof(buf), type = 0;
-        LONG r = RegQueryValueExW(hk, name, NULL, &type, (LPBYTE)buf, &size);
-        RegCloseKey(hk);
-        if (r != ERROR_SUCCESS || type != REG_SZ) return L"";
-        buf[(sizeof(buf) / sizeof(buf[0])) - 1] = L'\0';
-        return std::wstring(buf);
-    }
-
     bool RegReadStringEx(const wchar_t* name, std::wstring* out)
     {
+        // 缓冲区要够大：模型路径（尤其含中文目录）很容易超过 128 个字符
         wchar_t buf[1024] = {};
         HKEY hk = NULL;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, kRegKey, 0, KEY_READ, &hk) != ERROR_SUCCESS) return false;
@@ -282,6 +321,12 @@ namespace
         buf[(sizeof(buf) / sizeof(buf[0])) - 1] = L'\0';
         if (out) *out = buf;
         return true;
+    }
+
+    std::wstring RegReadString(const wchar_t* name)
+    {
+        std::wstring value;
+        return RegReadStringEx(name, &value) ? value : std::wstring();
     }
 
     bool RegWriteString(const wchar_t* name, const std::wstring& val)
@@ -296,8 +341,11 @@ namespace
 
     // initialDir：对话框的默认浏览路径。传相对部署根的相对路径（由调用方用 ResolvePath 解析），
     // 目录不存在时保持系统默认行为，避免在异机/异盘部署下打开一个不存在的目录。
-    std::wstring PickFile(const std::wstring& filter, const std::wstring& title,
-                          const std::wstring& initialDir = std::wstring())
+    // description 是过滤器显示名，pattern 是匹配模式（如 L"*.gguf"）。
+    // OPENFILENAME 的 lpstrFilter 必须是「显示名\0模式\0\0」的成对格式，
+    // 之前只传了一段带括号的说明文字，缺少模式串，文件对话框的过滤条件其实是空的。
+    std::wstring PickFile(const std::wstring& description, const std::wstring& pattern,
+                          const std::wstring& title, const std::wstring& initialDir = std::wstring())
     {
         wchar_t file[MAX_PATH] = { 0 };
         OPENFILENAMEW ofn;
@@ -305,7 +353,9 @@ namespace
         ofn.lStructSize = sizeof(ofn);
         ofn.lpstrFile = file;
         ofn.nMaxFile = MAX_PATH;
-        std::wstring f = filter;
+        std::wstring f = description;
+        f.push_back(L'\0');
+        f += pattern;
         f.push_back(L'\0');
         f.push_back(L'\0');
         ofn.lpstrFilter = f.c_str();
@@ -357,13 +407,27 @@ namespace
     {
         wchar_t tmp[MAX_PATH] = { 0 };
         if (GetTempPathW(MAX_PATH, tmp) == 0) return;
-        std::wstring path = std::wstring(tmp) + L"civra_ui.log";
+        const std::wstring path = std::wstring(tmp) + L"civra_ui.log";
 
         SYSTEMTIME st;
         GetLocalTime(&st);
-        wchar_t line[600] = { 0 };
-        swprintf_s(line, L"[%02d:%02d:%02d.%03d] %s\r\n",
-                   st.wHour, st.wMinute, st.wSecond, st.wMilliseconds, text);
+        wchar_t stamp[64] = { 0 };
+        swprintf_s(stamp, L"[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond,
+                   st.wMilliseconds);
+        // 动态拼接并按字符上限截断：避免过长内容触发 swprintf_s 的无效参数处理（进程直接崩溃）
+        std::wstring line = stamp;
+        if (text && *text)
+        {
+            std::wstring body(text);
+            constexpr size_t kMaxBodyChars = 512;
+            if (body.size() > kMaxBodyChars)
+            {
+                body.resize(kMaxBodyChars);
+                body += L"...";
+            }
+            line += body;
+        }
+        line += L"\r\n";
 
         HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA,
                                FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
@@ -378,10 +442,14 @@ namespace
             DWORD bw = 0;
             WriteFile(h, bom, 3, &bw, NULL);
         }
-        char utf8[2048] = { 0 };
-        int n = WideCharToMultiByte(CP_UTF8, 0, line, -1, utf8, (int)sizeof(utf8), NULL, NULL);
-        DWORD written = 0;
-        if (n > 1) WriteFile(h, utf8, (DWORD)(n - 1), &written, NULL);
+        const int n = WideCharToMultiByte(CP_UTF8, 0, line.c_str(), (int)line.size(), NULL, 0, NULL, NULL);
+        if (n > 0)
+        {
+            std::string utf8((size_t)n, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, line.c_str(), (int)line.size(), &utf8[0], n, NULL, NULL);
+            DWORD written = 0;
+            WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, NULL);
+        }
         CloseHandle(h);
     }
 
@@ -399,20 +467,21 @@ namespace
         if (tb) tb.Text(hstring(i18n::Tr(zh)));
     }
 
-    // 翻译 ComboBox 里由 XAML 声明的那几项（顺序即中文原文）。
-    // 由代码重建的列表（识别语言 / GPU）走 RelocalizeLists。
+    // 重建 ComboBox 中由 XAML 声明的那几项（顺序即中文原文）。
+    // 注意：只改已有 ComboBoxItem 的 Content 时，下拉框收起后显示的选中项文本不会跟着变
+    //（切换界面语言后“颜色 / 识别灵敏度”仍停在旧语言），因此这里按原下标重建整个列表。
+    // 由代码重建的列表（识别语言 / GPU / 麦克风）走 RelocalizeLists。
+    // 调用方需在重建期间临时屏蔽 SelectionChanged（各处理器经 initialized_ 判断）。
     void SetUiItems(ComboBox const& cb, std::initializer_list<const wchar_t*> zh)
     {
         if (!cb) return;
+        const int sel = cb.SelectedIndex();
         auto items = cb.Items();
-        uint32_t i = 0;
+        items.Clear();
         for (const wchar_t* s : zh)
-        {
-            if (i >= items.Size()) break;
-            if (auto it = items.GetAt(i).try_as<ContentControl>())
-                it.Content(box_value(hstring(i18n::Tr(s))));
-            ++i;
-        }
+            items.Append(box_value(hstring(i18n::Tr(s))));
+        if (sel >= 0 && sel < (int)items.Size())
+            cb.SelectedIndex(sel);
     }
 }
 
@@ -444,6 +513,8 @@ namespace winrt::CivraWinUI::implementation
         }
 
         root_ = FindProjectRoot();
+        updateCancel_ = std::make_shared<std::atomic<bool>>(false);
+        CleanupUpdateFolderAsync();   // 上次更新安装完成后可能残留的临时文件
 
         std::wstring iconPath = PathJoin(ResourceDir(), L"UI\\LOGO1.ico");
         if (FileExists(iconPath))
@@ -529,7 +600,7 @@ namespace winrt::CivraWinUI::implementation
         if (Nav() && Nav().MenuItems().Size() > 0)
             Nav().SelectedItem(Nav().MenuItems().GetAt(0));
 
-        UiLog(L"app: window created (mic-fix build 2026-12-05)");
+        UiLog(L"app: window created");
         InitMicGesture();
 
         initialized_ = true;
@@ -554,6 +625,7 @@ namespace winrt::CivraWinUI::implementation
         }
         // 先停单实例监听，避免销毁过程中再有激活消息投递到窗口
         civra::ShutdownSingleInstance();
+        if (updateCancel_) updateCancel_->store(true);
         // 先摘托盘图标、还原窗口过程，再停服务：销毁过程中不该再有回调打到半析构的对象上
         tray_.Destroy();
         if (hwnd_ && origWndProc_ && IsWindow(hwnd_))
@@ -601,7 +673,7 @@ namespace winrt::CivraWinUI::implementation
                 }
                 return 0;
             }
-            if (id >= kImeQuickReplyIdBase && id < kImeQuickReplyIdBase + MainWindow::kImeQuickReplyCount)
+            if (id >= kImeQuickReplyIdBase && id < kImeQuickReplyIdBase + MainWindow::kImeQuickReplyMaxCount)
             {
                 self->OnImeQuickReplyHotkey(id - kImeQuickReplyIdBase);
                 return 0;
@@ -919,40 +991,52 @@ namespace winrt::CivraWinUI::implementation
 
         sponsorImageLoading_ = true;
         MainWindow* self = this;
+        // 异步完成的回调可能晚于窗口销毁：只携带调度器副本入队，
+        // 真正执行 UI 更新前再确认实例仍是当前窗口，避免访问悬空 this。
+        auto dq = dispatcher_;
+        auto post = [dq, self](std::function<void()> fn)
+        {
+            if (!dq) return;
+            dq.TryEnqueue([self, fn = std::move(fn)]()
+            {
+                if (MainWindow::s_instance == self) fn();
+            });
+        };
+
         auto fileOp = Windows::Storage::StorageFile::GetFileFromPathAsync(hstring(path));
-        fileOp.Completed([self](Windows::Foundation::IAsyncOperation<Windows::Storage::StorageFile> const& op,
+        fileOp.Completed([self, post](Windows::Foundation::IAsyncOperation<Windows::Storage::StorageFile> const& op,
                                 Windows::Foundation::AsyncStatus status)
         {
             if (status != Windows::Foundation::AsyncStatus::Completed)
             {
-                self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                post([self]() { self->sponsorImageLoading_ = false; });
                 return;
             }
             try
             {
                 Windows::Storage::StorageFile file = op.GetResults();
                 auto streamOp = file.OpenAsync(Windows::Storage::FileAccessMode::Read);
-                streamOp.Completed([self](Windows::Foundation::IAsyncOperation<Windows::Storage::Streams::IRandomAccessStream> const& op2,
+                streamOp.Completed([self, post](Windows::Foundation::IAsyncOperation<Windows::Storage::Streams::IRandomAccessStream> const& op2,
                                           Windows::Foundation::AsyncStatus st2)
                 {
                     if (st2 != Windows::Foundation::AsyncStatus::Completed)
                     {
-                        self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                        post([self]() { self->sponsorImageLoading_ = false; });
                         return;
                     }
                     try
                     {
                         auto stream = op2.GetResults();
-                        self->RunOnUi([self, stream]()
+                        post([self, post, stream]()
                         {
                             try
                             {
                                 auto bitmap = Media::Imaging::BitmapImage();
                                 auto setOp = bitmap.SetSourceAsync(stream);
-                                setOp.Completed([self, bitmap](Windows::Foundation::IAsyncAction const&,
+                                setOp.Completed([self, post, bitmap](Windows::Foundation::IAsyncAction const&,
                                                                Windows::Foundation::AsyncStatus st3)
                                 {
-                                    self->RunOnUi([self, bitmap, st3]()
+                                    post([self, bitmap, st3]()
                                     {
                                         self->sponsorImageLoading_ = false;
                                         if (st3 != Windows::Foundation::AsyncStatus::Completed) return;
@@ -969,13 +1053,13 @@ namespace winrt::CivraWinUI::implementation
                     }
                     catch (...)
                     {
-                        self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                        post([self]() { self->sponsorImageLoading_ = false; });
                     }
                 });
             }
             catch (...)
             {
-                self->RunOnUi([self]() { self->sponsorImageLoading_ = false; });
+                post([self]() { self->sponsorImageLoading_ = false; });
             }
         });
     }
@@ -998,13 +1082,28 @@ namespace winrt::CivraWinUI::implementation
         if (vk == 0 || IsModifierVk(vk)) vk = (UINT)'S';
         imeHotkeyVk_ = vk;
 
-        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        DWORD extra = RegReadDword(L"ImeQuickReplyExtraCount", ok);
+        imeQuickReplyExtraCount_ = ok ? (int)(extra > (DWORD)kImeQuickReplyMaxExtra
+                                                  ? kImeQuickReplyMaxExtra : extra) : 0;
+
+        const int active = QuickReplyActiveCount();
+        for (int i = 0; i < kImeQuickReplyMaxCount; ++i)
         {
+            imeQuickReplyRegistered_[i] = false;
+            if (i >= active)
+            {
+                // 未启用的新增槽位保持空白默认状态，避免残留上一次删除的内容
+                imeQuickReplies_[i].clear();
+                imeQuickReplyMods_[i] = MOD_ALT;
+                imeQuickReplyVk_[i] = QuickReplyDefaultVk(i);
+                continue;
+            }
             const std::wstring suffix = std::to_wstring(i);
             const std::wstring textName = L"ImeQuickReplyText" + suffix;
             std::wstring text;
+            const wchar_t* defText = i < kImeQuickReplyBaseCount ? kDefaultQuickReplies[i] : L"";
             imeQuickReplies_[i] = RegReadStringEx(textName.c_str(), &text)
-                                      ? text : kDefaultQuickReplies[i];
+                                      ? text : defText;
 
             const std::wstring modsName = L"ImeQuickReplyMods" + suffix;
             v = RegReadDword(modsName.c_str(), ok);
@@ -1014,11 +1113,10 @@ namespace winrt::CivraWinUI::implementation
 
             const std::wstring vkName = L"ImeQuickReplyVk" + suffix;
             v = RegReadDword(vkName.c_str(), ok);
-            const UINT defVk = (UINT)('1' + i);
+            const UINT defVk = QuickReplyDefaultVk(i);
             UINT qvk = ok ? (UINT)v : defVk;
             if (qvk == 0 || IsModifierVk(qvk)) qvk = defVk;
             imeQuickReplyVk_[i] = qvk;
-            imeQuickReplyRegistered_[i] = false;
         }
     }
 
@@ -1027,7 +1125,8 @@ namespace winrt::CivraWinUI::implementation
         RegWriteDword(L"ImeEnabled", imeEnabled_ ? 1u : 0u);
         RegWriteDword(L"ImeHotkeyMods", (DWORD)imeHotkeyMods_);
         RegWriteDword(L"ImeHotkeyVk", (DWORD)imeHotkeyVk_);
-        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        RegWriteDword(L"ImeQuickReplyExtraCount", (DWORD)imeQuickReplyExtraCount_);
+        for (int i = 0; i < kImeQuickReplyMaxCount; ++i)
         {
             const std::wstring suffix = std::to_wstring(i);
             RegWriteString((L"ImeQuickReplyText" + suffix).c_str(), imeQuickReplies_[i]);
@@ -1095,12 +1194,16 @@ namespace winrt::CivraWinUI::implementation
             UnregisterHotKey(hwnd_, kImeHotkeyId);
         imeHotkeyRegistered_ = false;
         imeHotkeyHeld_ = false;
-        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        if (hwnd_)
         {
-            if (imeQuickReplyRegistered_[i] && hwnd_)
+            // 逐个注销全部快捷回复槽位（不论上次是否注册成功）：删除/重排快捷回复后槽位 ID
+            // 会被复用，若只按“已注册”标记注销，遗漏的旧 ID 会让 RegisterHotKey 报 1409
+            // 并残留无法触发的幽灵热键。
+            for (int i = 0; i < kImeQuickReplyMaxCount; ++i)
                 UnregisterHotKey(hwnd_, kImeQuickReplyIdBase + i);
-            imeQuickReplyRegistered_[i] = false;
         }
+        for (int i = 0; i < kImeQuickReplyMaxCount; ++i)
+            imeQuickReplyRegistered_[i] = false;
     }
 
     void MainWindow::RegisterImeHotkey()
@@ -1119,7 +1222,7 @@ namespace winrt::CivraWinUI::implementation
                 UiLog((L"ime: hotkey register failed err=" + std::to_wstring(GetLastError())).c_str());
             }
 
-            for (int i = 0; i < kImeQuickReplyCount; ++i)
+            for (int i = 0; i < QuickReplyActiveCount(); ++i)
             {
                 if (RegisterHotKey(hwnd_, kImeQuickReplyIdBase + i,
                                    imeQuickReplyMods_[i] | MOD_NOREPEAT, imeQuickReplyVk_[i]))
@@ -1141,7 +1244,6 @@ namespace winrt::CivraWinUI::implementation
 
     void MainWindow::UpdateImeHotkeyUi()
     {
-        imePopup_.SetHotkeyText(ImeHotkeyText());
         if (ImeHotkeyButton())
         {
             if (imeHotkeyCapture_ && imeHotkeyCaptureSlot_ == 0)
@@ -1173,6 +1275,11 @@ namespace winrt::CivraWinUI::implementation
         case 2: return QuickReplyHotkeyButton3();
         case 3: return QuickReplyHotkeyButton4();
         case 4: return QuickReplyHotkeyButton5();
+        case 5: return QuickReplyHotkeyButton6();
+        case 6: return QuickReplyHotkeyButton7();
+        case 7: return QuickReplyHotkeyButton8();
+        case 8: return QuickReplyHotkeyButton9();
+        case 9: return QuickReplyHotkeyButton10();
         default: return nullptr;
         }
     }
@@ -1186,16 +1293,38 @@ namespace winrt::CivraWinUI::implementation
         case 2: return QuickReplyTextBox3();
         case 3: return QuickReplyTextBox4();
         case 4: return QuickReplyTextBox5();
+        case 5: return QuickReplyTextBox6();
+        case 6: return QuickReplyTextBox7();
+        case 7: return QuickReplyTextBox8();
+        case 8: return QuickReplyTextBox9();
+        case 9: return QuickReplyTextBox10();
+        default: return nullptr;
+        }
+    }
+
+    winrt::Microsoft::UI::Xaml::Controls::Button MainWindow::QuickReplyDeleteButtonAt(int index)
+    {
+        switch (index)
+        {
+        case 5: return QuickReplyDeleteButton6();
+        case 6: return QuickReplyDeleteButton7();
+        case 7: return QuickReplyDeleteButton8();
+        case 8: return QuickReplyDeleteButton9();
+        case 9: return QuickReplyDeleteButton10();
         default: return nullptr;
         }
     }
 
     void MainWindow::UpdateImeQuickReplyUi()
     {
-        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        const int active = QuickReplyActiveCount();
+        for (int i = 0; i < kImeQuickReplyMaxCount; ++i)
         {
+            const Visibility vis = (i < active) ? Visibility::Visible : Visibility::Collapsed;
+            const bool isExtra = i >= kImeQuickReplyBaseCount;
             if (auto button = QuickReplyHotkeyButtonAt(i))
             {
+                if (isExtra) button.Visibility(vis);
                 if (imeHotkeyCapture_ && imeHotkeyCaptureSlot_ == i + 1)
                     button.Content(box_value(hstring(i18n::Tr(L"请按下快捷键..."))));
                 else
@@ -1203,17 +1332,22 @@ namespace winrt::CivraWinUI::implementation
             }
             if (auto box = QuickReplyTextBoxAt(i))
             {
+                if (isExtra) box.Visibility(vis);
                 const std::wstring current = box.Text().c_str();
                 if (current != imeQuickReplies_[i])
                     box.Text(hstring(imeQuickReplies_[i]));
             }
+            if (auto del = QuickReplyDeleteButtonAt(i))
+                del.Visibility(vis);
         }
+        if (QuickReplyAddButton())
+            QuickReplyAddButton().IsEnabled(imeQuickReplyExtraCount_ < kImeQuickReplyMaxExtra);
         if (QuickReplyStatus())
         {
             bool failed = false;
             if (imeEnabled_)
             {
-                for (int i = 0; i < kImeQuickReplyCount; ++i)
+                for (int i = 0; i < active; ++i)
                     if (!imeQuickReplyRegistered_[i]) { failed = true; break; }
             }
             if (failed)
@@ -1272,7 +1406,7 @@ namespace winrt::CivraWinUI::implementation
         const hstring tag = unbox_value_or<hstring>(element.Tag(), hstring{});
         if (tag.empty()) return -1;
         const int index = _wtoi(tag.c_str());
-        return (index >= 0 && index < kImeQuickReplyCount) ? index : -1;
+        return (index >= 0 && index < kImeQuickReplyMaxCount) ? index : -1;
     }
 
     void MainWindow::QuickReplyHotkeyButton_Click(IInspectable const& sender, RoutedEventArgs const&)
@@ -1296,6 +1430,59 @@ namespace winrt::CivraWinUI::implementation
         SaveImeSettings();
     }
 
+    void MainWindow::QuickReplyAddButton_Click(IInspectable const&, RoutedEventArgs const&)
+    {
+        if (!initialized_) return;
+        if (imeQuickReplyExtraCount_ >= kImeQuickReplyMaxExtra) return;
+        EndImeHotkeyCapture();
+
+        const int index = kImeQuickReplyBaseCount + imeQuickReplyExtraCount_;
+        // 默认绑定 Alt+6 ~ Alt+9、Alt+0 中第一个未被占用的按键
+        UINT vk = 0;
+        for (UINT cand : kExtraQuickReplyVks)
+        {
+            bool used = (imeHotkeyMods_ == MOD_ALT && imeHotkeyVk_ == cand);
+            for (int j = 0; j < QuickReplyActiveCount() && !used; ++j)
+                if (imeQuickReplyMods_[j] == MOD_ALT && imeQuickReplyVk_[j] == cand) used = true;
+            if (!used) { vk = cand; break; }
+        }
+        if (vk == 0) vk = QuickReplyDefaultVk(index);
+
+        imeQuickReplies_[index].clear();
+        imeQuickReplyMods_[index] = MOD_ALT;
+        imeQuickReplyVk_[index] = vk;
+        imeQuickReplyRegistered_[index] = false;
+        ++imeQuickReplyExtraCount_;
+        SaveImeSettings();
+        RegisterImeHotkey();
+        if (auto box = QuickReplyTextBoxAt(index))
+            box.Focus(FocusState::Programmatic);
+    }
+
+    void MainWindow::QuickReplyDeleteButton_Click(IInspectable const& sender, RoutedEventArgs const&)
+    {
+        if (!initialized_) return;
+        const int index = QuickReplyIndexFromSender(sender);
+        if (index < kImeQuickReplyBaseCount || index >= QuickReplyActiveCount()) return;
+        EndImeHotkeyCapture();
+
+        const int active = QuickReplyActiveCount();
+        for (int j = index; j < active - 1; ++j)
+        {
+            imeQuickReplies_[j] = imeQuickReplies_[j + 1];
+            imeQuickReplyMods_[j] = imeQuickReplyMods_[j + 1];
+            imeQuickReplyVk_[j] = imeQuickReplyVk_[j + 1];
+        }
+        const int last = active - 1;
+        imeQuickReplies_[last].clear();
+        imeQuickReplyMods_[last] = MOD_ALT;
+        imeQuickReplyVk_[last] = QuickReplyDefaultVk(last);
+        --imeQuickReplyExtraCount_;
+
+        SaveImeSettings();
+        RegisterImeHotkey();
+    }
+
     void MainWindow::QuickReplyResetButton_Click(IInspectable const&, RoutedEventArgs const&)
     {
         if (!initialized_) return;
@@ -1307,11 +1494,11 @@ namespace winrt::CivraWinUI::implementation
 
     void MainWindow::ResetQuickReplyDefaults()
     {
-        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        for (int i = 0; i < kImeQuickReplyBaseCount; ++i)
         {
             imeQuickReplies_[i] = kDefaultQuickReplies[i];
             imeQuickReplyMods_[i] = MOD_ALT;
-            imeQuickReplyVk_[i] = (UINT)('1' + i);
+            imeQuickReplyVk_[i] = QuickReplyDefaultVk(i);
         }
     }
 
@@ -1357,7 +1544,7 @@ namespace winrt::CivraWinUI::implementation
         const int slot = imeHotkeyCaptureSlot_;
         if (slot == 0)
         {
-            for (int i = 0; i < kImeQuickReplyCount; ++i)
+            for (int i = 0; i < QuickReplyActiveCount(); ++i)
             {
                 if (imeQuickReplyMods_[i] == masked && imeQuickReplyVk_[i] == vk)
                 {
@@ -1368,7 +1555,7 @@ namespace winrt::CivraWinUI::implementation
             imeHotkeyMods_ = masked;
             imeHotkeyVk_ = vk;
         }
-        else if (slot >= 1 && slot <= kImeQuickReplyCount)
+        else if (slot >= 1 && slot <= QuickReplyActiveCount())
         {
             const int index = slot - 1;
             if (imeHotkeyMods_ == masked && imeHotkeyVk_ == vk)
@@ -1376,7 +1563,7 @@ namespace winrt::CivraWinUI::implementation
                 ShowImeHotkeyCaptureError(L"该快捷键已被语音输入快捷键占用，请更换快捷键。");
                 return;
             }
-            for (int i = 0; i < kImeQuickReplyCount; ++i)
+            for (int i = 0; i < QuickReplyActiveCount(); ++i)
             {
                 if (i != index && imeQuickReplyMods_[i] == masked && imeQuickReplyVk_[i] == vk)
                 {
@@ -1400,7 +1587,7 @@ namespace winrt::CivraWinUI::implementation
     void MainWindow::OnImeQuickReplyHotkey(int index)
     {
         if (!imeEnabled_ || imeHotkeyCapture_) return;
-        if (index < 0 || index >= kImeQuickReplyCount) return;
+        if (index < 0 || index >= QuickReplyActiveCount()) return;
         if (!imeQuickReplyRegistered_[index]) return;
         // 录音/收尾阶段不插入快捷回复，避免打断当前语音输入
         if (imeState_ == ImeState::Recording || imeState_ == ImeState::Finishing) return;
@@ -1627,7 +1814,7 @@ namespace winrt::CivraWinUI::implementation
         if (!serveModelLoaded_ || !serveMicOpen_) return;
         imeState_ = ImeState::Recording;
         UiLog(L"ime: model+mic ready, start recording");
-        imePopup_.ShowRecording(ImeHotkeyText());
+        imePopup_.ShowRecording();
         UpdateImeKeyboardHook();
     }
 
@@ -1691,7 +1878,11 @@ namespace winrt::CivraWinUI::implementation
             if (serveMode_.load() == 3) serveMode_ = 0;
             MainWindow* self = s_instance;
             if (!self) return;
-            self->RunOnUi([self, gen, err]() { self->FinalizeImeRecognition(gen, err); });
+            self->RunOnUi([self, gen, err]()
+            {
+                if (MainWindow::s_instance != self) return;
+                self->FinalizeImeRecognition(gen, err);
+            });
         });
     }
 
@@ -1915,7 +2106,8 @@ namespace winrt::CivraWinUI::implementation
     void MainWindow::FileButton_Click(IInspectable const&, RoutedEventArgs const&)
     {
         if (recognizing_) return;
-        std::wstring path = PickFile(L"音频文件 (*.wav;*.mp3;*.flac;*.ogg;*.m4a)", L"选择音频文件");
+        std::wstring path = PickFile(L"音频文件 (*.wav;*.mp3;*.flac;*.ogg;*.m4a)",
+                                     L"*.wav;*.mp3;*.flac;*.ogg;*.m4a", L"选择音频文件");
         if (path.empty()) return;
         StartFile(path);
     }
@@ -1990,7 +2182,7 @@ namespace winrt::CivraWinUI::implementation
     void MainWindow::ModelButton_Click(IInspectable const&, RoutedEventArgs const&)
     {
         if (recognizing_ || imeState_ != ImeState::Idle) { ShowInfo(L"请先停止识别再更换模型"); return; }
-        std::wstring path = PickFile(L"识别模型 (*.gguf)", L"更换识别模型", ModelPickerDir());
+        std::wstring path = PickFile(L"识别模型 (*.gguf)", L"*.gguf", L"更换识别模型", ModelPickerDir());
         if (path.empty()) return;
         modelFile_ = path;
         RefreshModelLabel();
@@ -2016,7 +2208,7 @@ namespace winrt::CivraWinUI::implementation
         StartUpdateCheck(true);
     }
 
-    // 检查更新：所有网络操作都在独立线程里完成，界面线程只负责最后弹提示，
+    // 检查更新：所有网络操作都在独立线程里完成，界面线程只负责最后弹窗口或提示，
     // 因此离线、超时、DNS 失败都不会卡住识别服务或界面。
     void MainWindow::StartUpdateCheck(bool manual)
     {
@@ -2037,83 +2229,449 @@ namespace winrt::CivraWinUI::implementation
 
         // 先把调度器拿到手：线程里不再访问 this 的成员，窗口先关掉也安全
         auto dq = dispatcher_;
-        const std::wstring url = kUpdateUrl;
 
-        std::thread([dq, url, manual]()
+        std::thread([dq, manual]()
         {
-            // 自动检查（启动时）稍等一下再发请求：窗口完全显示后再弹提示，
+            // 自动检查（启动时）稍等一下再发请求：窗口完全显示后再弹窗口，
             // 否则 ContentDialog 可能拿不到 XamlRoot 而退化成状态栏文字。
             if (!manual) Sleep(2000);
 
-            std::string body;
-            int httpStatus = 0;
-            const bool reachable = update_check::FetchText(url, 6000, &body, &httpStatus);
-
-            update_check::RemoteVersion remote;
-            if (reachable && update_check::ParseProVersion(body, &remote.text) &&
-                update_check::ParseVersion(remote.text, &remote.major, &remote.minor, &remote.patch,
-                                           &remote.stage, &remote.stageNumber))
-            {
-                remote.ok = true;
-            }
-            const bool newer = update_check::IsNewer(remote, APP_VERSION_MAJOR, APP_VERSION_MINOR,
-                                                     APP_VERSION_PATCH, APP_VERSION_STAGE);
+            // GitHub 最新发行版（API 不可用时自动走 Atom + expanded_assets 备用渠道）
+            const update_check::RemoteVersion remote =
+                update_check::Check(update_check::kReleasesLatestApiUrl, 8000);
 
             if (!dq) return;
             // TryEnqueue 在窗口已销毁、队列已关闭时返回 false，直接丢弃结果即可
-            dq.TryEnqueue([manual, reachable, httpStatus, remote, newer]()
+            dq.TryEnqueue([manual, remote]()
             {
                 if (auto* self = MainWindow::s_instance)
-                    self->OnUpdateChecked(manual, reachable, httpStatus, remote, newer);
+                    self->OnUpdateChecked(manual, remote);
             });
         }).detach();
     }
 
-    void MainWindow::OnUpdateChecked(bool manual, bool reachable, int httpStatus,
-                                     const update_check::RemoteVersion& remote, bool newer)
+    void MainWindow::OnUpdateChecked(bool manual, const update_check::RemoteVersion& remote)
     {
         updateChecking_ = false;
         // 用户在这轮检查进行中又点过按钮时，也要把结果告诉他
         const bool showResult = manual || updateManualWanted_.exchange(false);
         if (showResult && UpdateButton()) UpdateButton().IsEnabled(true);
 
-        if (newer)
+        if (remote.ok)
         {
-            ShowInfoWithLink(i18n::Tr(L"发现新版本，建议前往下载页获取最新版本。") + L"\n\n" +
-                             i18n::Tr(L"最新版本：") + remote.text + L"\n" +
-                             i18n::Tr(L"当前版本：") + APP_VERSION_DISPLAY,
-                             kDownloadUrl, kDownloadDisplay);
-            SetStatus(L"发现新版本：" + remote.text);
+            const bool newer = update_check::IsNewer(remote, APP_VERSION_MAJOR, APP_VERSION_MINOR,
+                                                     APP_VERSION_PATCH, APP_VERSION_STAGE);
+            if (newer)
+            {
+                if (!showResult)
+                {
+                    // 启动后的自动检查：用户已跳过该版本，或窗口已收进托盘/静默启动时不打扰
+                    const std::wstring skipped = RegReadString(L"SkippedUpdateVersion");
+                    if (!skipped.empty() && update_check::IsSameVersion(remote, skipped)) return;
+                    if (hiddenToTray_ || silentStart_ || dialogOpen_) return;
+                }
+                else if (hiddenToTray_ || dialogOpen_)
+                {
+                    SetStatus(L"发现新版本：" + remote.text);
+                    return;
+                }
+                SetStatus(L"发现新版本：" + remote.text);
+                ShowUpdateDialog(remote, true);
+                return;
+            }
+
+            // 已是最新版本：自动检查保持静默；手动检查仍弹出更新界面显示 GitHub 发行说明
+            if (!showResult) return;
+            SetStatus(L"当前已是最新版本");
+            if (hiddenToTray_ || dialogOpen_) return;
+            ShowUpdateDialog(remote, false);
             return;
         }
 
-        // 自动检查：无更新、无网络、解析失败都保持静默，用户无感知
+        // 自动检查：无网络、解析失败都保持静默，用户无感知
         if (!showResult) return;
 
-        if (!reachable)
+        if (!remote.reachable)
         {
-            // 403 是服务器的 WAF 拦掉了请求（不是本机没网），提示要区分开，便于排查
-            if (httpStatus == 403)
+            if (remote.httpStatus == 403 || remote.httpStatus == 429)
             {
-                ShowInfo(i18n::Tr(L"更新服务器拒绝了本次请求（已被防火墙拦截），请稍后再试。"));
-                SetStatus(L"更新服务器拒绝了本次请求，请稍后再试");
+                ShowInfo(i18n::Tr(L"GitHub 更新服务拒绝了本次请求（可能触发了访问频率限制），请稍后再试。"));
+                SetStatus(L"GitHub 更新服务拒绝了本次请求，请稍后再试");
+            }
+            else if (remote.httpStatus == 404)
+            {
+                ShowInfo(i18n::Tr(L"没有找到已发布的 GitHub 发行版，请稍后再试。"));
+                SetStatus(L"没有找到已发布的 GitHub 发行版，请稍后再试。");
             }
             else
             {
-                ShowInfo(i18n::Tr(L"无法连接到更新服务器，请稍后再试。"));
-                SetStatus(L"无法连接到更新服务器，请稍后再试。");
+                ShowInfo(i18n::Tr(L"无法连接到 GitHub 更新服务，请稍后再试。"));
+                SetStatus(L"无法连接到 GitHub 更新服务，请稍后再试。");
             }
         }
-        else if (!remote.ok)
+        else
         {
             ShowInfo(i18n::Tr(L"更新信息解析失败，请稍后再试。"));
             SetStatus(L"更新信息解析失败，请稍后再试。");
         }
-        else
+    }
+
+    // 更新临时目录：程序根目录下的 update\（安装版与程序目录一致）
+    std::wstring MainWindow::UpdateFolder() const
+    {
+        return PathJoin(root_.empty() ? GetExeDir() : root_, L"update");
+    }
+
+    // 启动时清理上次更新安装完成后可能残留的 update 临时目录。
+    // 安装程序退出前也会尝试删除；这里重试几次，正在退出/被杀掉的安装程序释放文件后即可删干净。
+    // 若检测到安装程序仍在运行（例如旧版本被手动重新打开），跳过删除，避免误删正在使用的更新包。
+    void MainWindow::CleanupUpdateFolderAsync()
+    {
+        const std::wstring dir = UpdateFolder();
+        if (dir.empty()) return;
+        std::thread([dir]()
         {
-            ShowInfo(i18n::Tr(L"当前已是最新版本。") + L"\n" + APP_VERSION_DISPLAY);
-            SetStatus(L"当前已是最新版本");
+            for (int i = 0; i < 12; ++i)
+            {
+                if (!DirExists(dir)) return;
+                if (IsInstallerProcessRunning())
+                {
+                    Sleep(500);
+                    continue;
+                }
+                if (update_check::RemoveDirTree(dir)) return;
+                Sleep(500);
+            }
+        }).detach();
+    }
+
+    // 更新界面：同步展示 GitHub 最新版本的发行说明；
+    // 有新版本时提供「立即更新 / 跳过该版本 / 暂不更新」，已是最新版时只显示提示与发行说明。
+    void MainWindow::ShowUpdateDialog(const update_check::RemoteVersion& remote, bool newer)
+    {
+        try
+        {
+            StackPanel panel;
+            panel.Spacing(8);
+
+            TextBlock notice;
+            notice.Text(hstring(i18n::Tr(newer ? L"发现新版本" : L"当前已是最新版本。")));
+            notice.FontSize(18);
+            panel.Children().Append(notice);
+
+            TextBlock versionInfo;
+            versionInfo.Text(hstring(std::wstring(i18n::Tr(L"最新版本：")) + remote.text + L"\n" +
+                                     std::wstring(i18n::Tr(L"当前版本：")) + APP_VERSION_DISPLAY));
+            versionInfo.TextWrapping(TextWrapping::Wrap);
+            panel.Children().Append(versionInfo);
+
+            TextBlock notesHeader;
+            notesHeader.Text(hstring(i18n::Tr(L"更新内容")));
+            notesHeader.FontSize(14);
+            panel.Children().Append(notesHeader);
+
+            TextBlock notesBlock;
+            notesBlock.Text(hstring(remote.notes.empty() ? i18n::Tr(L"暂无发行说明。") : remote.notes));
+            notesBlock.TextWrapping(TextWrapping::Wrap);
+            notesBlock.IsTextSelectionEnabled(true);
+
+            ScrollViewer scroll;
+            scroll.MaxHeight(240);
+            scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto);
+            scroll.Content(notesBlock);
+            panel.Children().Append(scroll);
+
+            if (!remote.htmlUrl.empty())
+            {
+                HyperlinkButton link;
+                link.Content(box_value(hstring(i18n::Tr(L"在 GitHub 查看发行版"))));
+                link.Padding(Thickness{ 0, 0, 0, 0 });
+                link.MinHeight(0);
+                link.MinWidth(0);
+                const std::wstring url = remote.htmlUrl;
+                link.Click([url](IInspectable const&, RoutedEventArgs const&)
+                {
+                    update_check::OpenUrl(url);
+                });
+                panel.Children().Append(link);
+            }
+
+            TextBlock progressText;
+            progressText.TextWrapping(TextWrapping::Wrap);
+            progressText.FontSize(12);
+            progressText.Visibility(Visibility::Collapsed);
+            panel.Children().Append(progressText);
+
+            ProgressBar progressBar;
+            progressBar.Minimum(0);
+            progressBar.Maximum(100);
+            progressBar.Value(0);
+            progressBar.Visibility(Visibility::Collapsed);
+            panel.Children().Append(progressBar);
+
+            auto dlg = ContentDialog();
+            dlg.Title(box_value(hstring(i18n::Tr(L"软件更新"))));
+            dlg.Content(panel);
+            if (RootGrid()) dlg.XamlRoot(RootGrid().XamlRoot());
+
+            winrt::event_token primaryTok{};
+            winrt::event_token secondaryTok{};
+            winrt::event_token closingTok{};
+
+            if (newer)
+            {
+                dlg.PrimaryButtonText(hstring(i18n::Tr(L"立即更新")));
+                dlg.SecondaryButtonText(hstring(i18n::Tr(L"跳过该版本")));
+                dlg.CloseButtonText(hstring(i18n::Tr(L"暂不更新")));
+                dlg.DefaultButton(ContentDialogButton::Primary);
+
+                if (!remote.hasUpdateAsset || remote.updateAsset.downloadUrl.empty())
+                {
+                    dlg.IsPrimaryButtonEnabled(false);
+                    progressText.Visibility(Visibility::Visible);
+                    progressText.Text(hstring(i18n::Tr(
+                        L"该版本未提供可用的更新包，请前往 GitHub Releases 页面下载。")));
+                }
+
+                const update_check::RemoteVersion remoteCopy = remote;
+                primaryTok = dlg.PrimaryButtonClick(
+                    [this, remoteCopy, dlg, progressText, progressBar](
+                        ContentDialog const&, ContentDialogButtonClickEventArgs const& args)
+                {
+                    args.Cancel(true);
+                    try
+                    {
+                        this->BeginInAppUpdate(remoteCopy, dlg, progressText, progressBar);
+                    }
+                    catch (...)
+                    {
+                        this->updateDownloading_ = false;
+                        this->SetStatus(L"更新启动失败");
+                    }
+                });
+                secondaryTok = dlg.SecondaryButtonClick(
+                    [this, remoteCopy](ContentDialog const&, ContentDialogButtonClickEventArgs const& args)
+                {
+                    if (this->updateDownloading_)
+                    {
+                        // 下载过程中次按钮变成「取消下载」：只置取消标记，等下载线程收尾
+                        if (this->updateCancel_) this->updateCancel_->store(true);
+                        args.Cancel(true);
+                        return;
+                    }
+                    RegWriteString(L"SkippedUpdateVersion", remoteCopy.text);
+                    this->SetStatus(L"已跳过该版本：" + remoteCopy.text);
+                });
+                closingTok = dlg.Closing(
+                    [this](ContentDialog const&, ContentDialogClosingEventArgs const& args)
+                {
+                    if (this->updateDownloading_) args.Cancel(true);
+                });
+            }
+            else
+            {
+                dlg.CloseButtonText(hstring(i18n::Tr(L"确定")));
+            }
+
+            dialogOpen_ = true;
+            auto op = dlg.ShowAsync();
+            op.Completed([dlg, newer, primaryTok, secondaryTok, closingTok](auto const&, auto const&)
+            {
+                // 释放对话框事件上的强引用，避免对话框与事件处理器互相持有
+                if (newer)
+                {
+                    dlg.PrimaryButtonClick(primaryTok);
+                    dlg.SecondaryButtonClick(secondaryTok);
+                    dlg.Closing(closingTok);
+                }
+                if (s_instance) s_instance->dialogOpen_ = false;
+            });
         }
+        catch (...)
+        {
+            dialogOpen_ = false;
+            SetStatus(L"软件更新窗口打开失败");
+        }
+    }
+
+    // 软件内更新：下载 GitHub 更新包 zip -> 校验 -> 自动解压 -> 启动安装程序。
+    // 下载的 zip 与解压文件都放在 update\ 临时目录，安装完成后由安装程序/新版本启动时清理。
+    void MainWindow::BeginInAppUpdate(const update_check::RemoteVersion& remote,
+                                      ContentDialog const& dlg,
+                                      TextBlock const& progressText,
+                                      ProgressBar const& progressBar)
+    {
+        if (updateDownloading_ || !remote.hasUpdateAsset || remote.updateAsset.downloadUrl.empty()) return;
+        updateDownloading_ = true;
+        if (!updateCancel_) updateCancel_ = std::make_shared<std::atomic<bool>>(false);
+        updateCancel_->store(false);
+        RegWriteString(L"SkippedUpdateVersion", L"");   // 开始更新后清除「跳过该版本」标记
+
+        dlg.IsPrimaryButtonEnabled(false);
+        dlg.IsSecondaryButtonEnabled(true);
+        dlg.SecondaryButtonText(hstring(i18n::Tr(L"取消下载")));
+        dlg.CloseButtonText(hstring(L""));
+        progressText.Visibility(Visibility::Visible);
+        progressText.Text(hstring(i18n::Tr(L"正在准备下载更新包…")));
+        progressBar.Visibility(Visibility::Visible);
+        progressBar.IsIndeterminate(true);
+        progressBar.Value(0);
+        SetStatus(L"正在下载更新包…");
+
+        auto dq = dispatcher_;
+        auto cancel = updateCancel_;
+        const std::wstring updateDir = UpdateFolder();
+        const update_check::RemoteVersion remoteCopy = remote;
+
+        std::thread([dq, cancel, remoteCopy, updateDir, dlg, progressText, progressBar]()
+        {
+            auto postError = [dq, dlg, progressText, progressBar](const std::wstring& message, bool cancelled)
+            {
+                if (!dq) return;
+                dq.TryEnqueue([dlg, progressText, progressBar, message, cancelled]()
+                {
+                    auto* self = MainWindow::s_instance;
+                    if (!self) return;
+                    self->updateDownloading_ = false;
+                    dlg.IsPrimaryButtonEnabled(true);
+                    dlg.IsSecondaryButtonEnabled(true);
+                    dlg.SecondaryButtonText(hstring(i18n::Tr(L"跳过该版本")));
+                    dlg.CloseButtonText(hstring(i18n::Tr(L"暂不更新")));
+                    progressBar.IsIndeterminate(false);
+                    progressBar.Value(0);
+                    progressBar.Visibility(Visibility::Collapsed);
+                    progressText.Visibility(Visibility::Visible);
+                    progressText.Text(hstring(cancelled ? i18n::Tr(L"已取消更新。") : i18n::TrText(message)));
+                    self->SetStatus(cancelled ? std::wstring(L"已取消更新") : (L"更新失败：" + message));
+                });
+            };
+            auto postStage = [dq, dlg, progressText, progressBar](
+                const std::wstring& statusZh, bool indeterminate, bool allowCancel)
+            {
+                if (!dq) return;
+                dq.TryEnqueue([dlg, progressText, progressBar, statusZh, indeterminate, allowCancel]()
+                {
+                    if (auto* self = MainWindow::s_instance)
+                    {
+                        if (self->updateDownloading_ && !allowCancel)
+                        {
+                            dlg.SecondaryButtonText(hstring(i18n::Tr(L"正在更新…")));
+                            dlg.IsSecondaryButtonEnabled(false);
+                        }
+                    }
+                    progressBar.Visibility(Visibility::Visible);
+                    progressBar.IsIndeterminate(indeterminate);
+                    if (!indeterminate) progressBar.Value(0);
+                    progressText.Visibility(Visibility::Visible);
+                    progressText.Text(hstring(i18n::Tr(statusZh)));
+                });
+            };
+
+            if (cancel->load())
+            {
+                postError(L"已取消更新。", true);
+                return;
+            }
+
+            update_check::RemoveDirTree(updateDir);
+            if (!update_check::EnsureDir(updateDir))
+            {
+                postError(L"无法创建 update 文件夹：" + updateDir, false);
+                return;
+            }
+
+            std::wstring assetName = BaseName(remoteCopy.updateAsset.name);
+            if (assetName.empty()) assetName = L"CivraUpdate.zip";
+            const std::wstring zipPath = PathJoin(updateDir, assetName);
+
+            std::wstring error;
+            auto onProgress = [dq, cancel, progressText, progressBar](
+                unsigned long long done, unsigned long long total) -> bool
+            {
+                if (cancel && cancel->load()) return false;
+                if (dq)
+                {
+                    dq.TryEnqueue([progressText, progressBar, done, total]()
+                    {
+                        int pct = total ? (int)((done * 100ULL) / total) : 0;
+                        if (pct < 0) pct = 0;
+                        if (pct > 100) pct = 100;
+                        progressBar.IsIndeterminate(false);
+                        progressBar.Value((double)pct);
+                        std::wstring line = i18n::Tr(L"正在下载更新包…") + L" " +
+                                            std::to_wstring(pct) + L"% (" + FormatSize(done);
+                        if (total) line += L" / " + FormatSize(total);
+                        line += L")";
+                        progressText.Text(hstring(line));
+                    });
+                }
+                return true;
+            };
+
+            if (!update_check::DownloadFile(remoteCopy.updateAsset.downloadUrl, zipPath,
+                                            remoteCopy.updateAsset.size, onProgress, &error, 15000))
+            {
+                const bool cancelled = cancel && cancel->load();
+                if (error.empty()) error = cancelled ? std::wstring(L"已取消更新。") : std::wstring(L"下载更新包失败");
+                postError(error, cancelled);
+                return;
+            }
+            if (cancel && cancel->load())
+            {
+                postError(L"已取消更新。", true);
+                return;
+            }
+
+            if (!remoteCopy.updateAsset.sha256.empty())
+            {
+                postStage(L"正在校验更新包…", true, false);
+                if (!update_check::VerifyFileSha256(zipPath, remoteCopy.updateAsset.sha256))
+                {
+                    postError(L"更新包校验失败（文件已损坏），请重新下载。", false);
+                    return;
+                }
+            }
+
+            const std::wstring extractDir = PathJoin(updateDir, L"extracted");
+            postStage(L"正在解压更新包…", true, false);
+            if (!update_check::ExtractZip(zipPath, extractDir, &error))
+            {
+                postError(error.empty() ? std::wstring(L"解压更新包失败") : error, false);
+                return;
+            }
+
+            std::wstring setupExe;
+            if (!update_check::FindUpdateInstaller(extractDir, &setupExe))
+            {
+                postError(L"更新包中未找到安装程序（缺少 CivraSetup-*-update.exe 或 payload.dat）。", false);
+                return;
+            }
+
+            postStage(L"正在启动安装程序…", true, false);
+            const std::wstring args = L"/CleanupDir=\"" + updateDir + L"\"";
+            if (!update_check::RunInstaller(setupExe, args, &error))
+            {
+                postError(error.empty() ? std::wstring(L"无法启动安装程序") : error, false);
+                return;
+            }
+
+            if (dq)
+            {
+                dq.TryEnqueue([dlg, progressBar, progressText]()
+                {
+                    progressBar.IsIndeterminate(false);
+                    progressBar.Value(100);
+                    progressText.Text(hstring(i18n::Tr(L"安装程序已启动，请按提示完成更新。")));
+                    if (auto* self = MainWindow::s_instance)
+                    {
+                        self->updateDownloading_ = false;
+                        self->SetStatus(L"安装程序已启动，请按提示完成更新");
+                        try { dlg.Hide(); } catch (...) {}
+                        self->RequestExit();   // 让出程序文件，安装程序才能覆盖安装
+                    }
+                });
+            }
+        }).detach();
     }
 
     void MainWindow::ThemeCombo_SelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
@@ -2136,11 +2694,11 @@ namespace winrt::CivraWinUI::implementation
     void MainWindow::LanguageCombo_SelectionChanged(IInspectable const&, SelectionChangedEventArgs const&)
     {
         if (!initialized_) return;
-        language_ = LanguageCombo().SelectedIndex();
-        if (language_ < 0) language_ = 0;
-        AsrServiceSetLanguage(language_);
         int n = 0;
         const AsrLanguageInfo* t = AsrLanguageTable(&n);
+        language_ = LanguageCombo().SelectedIndex();
+        if (language_ < 0 || language_ > n) language_ = 0;   // 越界（含 -1）回退自动判定
+        AsrServiceSetLanguage(language_);
         RegWriteString(L"Language", language_ <= 0 ? std::wstring() : Utf8ToWide(t[language_ - 1].code));
     }
 
@@ -2198,7 +2756,11 @@ namespace winrt::CivraWinUI::implementation
     {
         MainWindow* self = s_instance;
         if (!self) return;
-        self->RunOnUi([self, line]() { self->HandleServeLine(line); });
+        self->RunOnUi([self, line]()
+        {
+            if (MainWindow::s_instance != self) return;
+            self->HandleServeLine(line);
+        });
     }
 
     void MainWindow::HandleServeLine(const std::wstring& line)
@@ -2216,11 +2778,9 @@ namespace winrt::CivraWinUI::implementation
         {
             UiLog(L"serve: ready");
             serveReady_ = true;
-            modelReady_ = true;
             serveModelLoaded_ = true;
             serveMicOpen_ = false;
             CheckImeReady();
-            SetModelReady(true);
             SetButtonsEnabled(true);
             SetBusy(false);
 
@@ -2276,19 +2836,19 @@ namespace winrt::CivraWinUI::implementation
                 cmdDone_ = true;
             }
             serveCv_.notify_all();
-            if (serveMode_.load() == 3)
+            // 输入法识别出错：由 IME 会话收尾线程在候选浮窗中提示，这里不改主界面状态
+            if (serveMode_.load() != 3)
             {
-                // 输入法识别出错：由 IME 会话收尾线程在候选浮窗中提示
-            }
-            else if (!serveReady_)
-            {
-                ShowInfo(L"模型加载失败：" + msg);
-                SetButtonsEnabled(true);
-                SetBusy(false);
-            }
-            else
-            {
-                SetStatus((serveMode_.load() == 1 ? L"麦克风识别失败：" : L"文件识别失败：") + msg);
+                if (!serveReady_)
+                {
+                    ShowInfo(L"模型加载失败：" + msg);
+                    SetButtonsEnabled(true);
+                    SetBusy(false);
+                }
+                else
+                {
+                    SetStatus((serveMode_.load() == 1 ? L"麦克风识别失败：" : L"文件识别失败：") + msg);
+                }
             }
         }
         else if (tag == L"IPARTIAL")
@@ -2348,7 +2908,6 @@ namespace winrt::CivraWinUI::implementation
         SetButtonsEnabled(false);
         SetStatus(L"正在启动识别服务...");
         SetBusy(true);
-        modelReady_ = false;
         serveReady_ = false;
         serveDead_ = false;
         serveMode_ = 0;
@@ -2381,15 +2940,12 @@ namespace winrt::CivraWinUI::implementation
             SetBusy(false);
             return;
         }
-        serveDead_ = false;
-        serveReady_ = false;
-        serveModelLoaded_ = false;
-        serveMicOpen_ = false;
     }
 
     void MainWindow::StopServe()
     {
         AsrServiceStop();
+        ++workerGen_;   // 让上一轮排队等待执行的识别完成回调失效
         serveDead_ = true;
         serveReady_ = false;
         serveMode_ = 0;
@@ -2426,6 +2982,7 @@ namespace winrt::CivraWinUI::implementation
     // 用于服务异常/END 丢失后的自动恢复。
     void MainWindow::ResetRecognitionState()
     {
+        ++workerGen_;   // 作废旧会话可能仍在队列里的完成回调
         {
             std::lock_guard<std::mutex> lk(serveMutex_);
             cmdDone_ = true;
@@ -2452,7 +3009,7 @@ namespace winrt::CivraWinUI::implementation
             SetButtonsEnabled(true);
             SetBusy(false);
         }
-        if (!modelReady_ || !serveReady_)
+        if (!serveReady_)
         {
             UiLog(L"mic: rejected, model not ready");
             ShowInfo(L"识别模型尚未加载完成，请稍候再试");
@@ -2473,6 +3030,7 @@ namespace winrt::CivraWinUI::implementation
 
         // 先收尾上一个操作线程，避免 ResetServeCommand 清掉它的结束信号后 join 死锁
         if (worker_.joinable()) worker_.join();
+        const uint64_t gen = ++workerGen_;
 
         UiLog(L"mic: start");
         micPressTick_ = GetTickCount64();
@@ -2497,7 +3055,7 @@ namespace winrt::CivraWinUI::implementation
             return;
         }
 
-        worker_ = std::thread([this]()
+        worker_ = std::thread([this, gen]()
         {
             WaitServeEnd(30 * 60 * 1000);
             std::wstring err;
@@ -2506,14 +3064,17 @@ namespace winrt::CivraWinUI::implementation
                 err = errorText_;
             }
             serveMode_ = 0;
-            RunOnUi([this, err]()
+            MainWindow* self = s_instance;
+            if (!self) return;
+            self->RunOnUi([self, gen, err]()
             {
-                recognizing_ = false;
-                if (MicButton()) MicButton().Content(box_value(hstring(i18n::Tr(L"按住开始识别"))));
-                SetButtonsEnabled(true);
-                SetBusy(false);
-                if (err.empty()) SetStatus(L"就绪");
-                else ShowInfo(L"麦克风识别失败：" + err);
+                if (MainWindow::s_instance != self || self->workerGen_ != gen) return;
+                self->recognizing_ = false;
+                if (self->MicButton()) self->MicButton().Content(box_value(hstring(i18n::Tr(L"按住开始识别"))));
+                self->SetButtonsEnabled(true);
+                self->SetBusy(false);
+                if (err.empty()) self->SetStatus(L"就绪");
+                else self->ShowInfo(L"麦克风识别失败：" + err);
             });
         });
     }
@@ -2538,7 +3099,7 @@ namespace winrt::CivraWinUI::implementation
             ShowInfo(L"文件识别失败：未找到 ffmpeg。请将 ffmpeg.exe 放入程序目录的 ffmpeg\\ 文件夹，或加入 PATH");
             return;
         }
-        if (!modelReady_ || !serveReady_)
+        if (!serveReady_)
         {
             ShowInfo(L"识别模型尚未加载完成，请稍候再试");
             return;
@@ -2551,6 +3112,7 @@ namespace winrt::CivraWinUI::implementation
 
         // 先收尾上一个操作线程，避免 ResetServeCommand 清掉它的结束信号后 join 死锁
         if (worker_.joinable()) worker_.join();
+        const uint64_t gen = ++workerGen_;
 
         SetStatus(L"正在识别音频文件...");
         SetButtonsEnabled(false);
@@ -2567,7 +3129,7 @@ namespace winrt::CivraWinUI::implementation
             return;
         }
 
-        worker_ = std::thread([this]()
+        worker_ = std::thread([this, gen]()
         {
             WaitServeEnd(30 * 60 * 1000);
             std::wstring text, err;
@@ -2577,15 +3139,18 @@ namespace winrt::CivraWinUI::implementation
                 err = errorText_;
             }
             serveMode_ = 0;
-            RunOnUi([this, text, err]()
+            MainWindow* self = s_instance;
+            if (!self) return;
+            self->RunOnUi([self, gen, text, err]()
             {
-                if (err.empty() && ResultBox())
+                if (MainWindow::s_instance != self || self->workerGen_ != gen) return;
+                if (err.empty() && self->ResultBox())
                 {
-                    ResultBox().Text(hstring(text));
-                    SetStatus(L"文件识别完成");
+                    self->ResultBox().Text(hstring(text));
+                    self->SetStatus(L"文件识别完成");
                 }
-                SetBusy(false);
-                SetButtonsEnabled(true);
+                self->SetBusy(false);
+                self->SetButtonsEnabled(true);
             });
         });
     }
@@ -2635,12 +3200,6 @@ namespace winrt::CivraWinUI::implementation
         if (!ResultBox()) return;
         std::wstring cur(ResultBox().Text().c_str());
         ResultBox().Text(hstring(cur + text));
-    }
-
-    void MainWindow::SetModelReady(bool ready)
-    {
-        modelReady_ = ready;
-        SetStatus(ready ? L"就绪" : L"正在启动识别服务...");
     }
 
     void MainWindow::SetButtonsEnabled(bool enabled)
@@ -2696,7 +3255,7 @@ namespace winrt::CivraWinUI::implementation
             }
 
             auto dlg = ContentDialog();
-            dlg.Title(box_value(hstring(L"Civar")));
+            dlg.Title(box_value(hstring(APP_NAME)));
 
             const hstring body(i18n::TrText(text));
             if (linkUrl.empty())
@@ -2790,6 +3349,9 @@ namespace winrt::CivraWinUI::implementation
         {
             gpuBackend_ = backendName;
             gpuDeviceIndex_ = ok ? (int)v : -1;
+            // 「自动选择」保存时设备索引写成占位 0；加载时按自动处理，
+            // 否则会被刷新逻辑当成第一个具体设备选中。
+            if (GpuBackendFromLabel(gpuBackend_) == GpuBackend::Auto) gpuDeviceIndex_ = -1;
         }
         else
         {
@@ -2824,6 +3386,11 @@ namespace winrt::CivraWinUI::implementation
     // 但界面上没有任何一处去取翻译结果，所以看起来完全没变化。
     void MainWindow::ApplyUiLanguage()
     {
+        // 重建下拉框项会触发 SelectionChanged：与 RelocalizeLists 相同，重建期间临时屏蔽
+        // 各设置处理器，避免过程中的 SelectedIndex 变化写回注册表或触发识别服务重启。
+        const bool wasInit = initialized_;
+        initialized_ = false;
+
         // 1) 静态文案（key 即 XAML 里的中文原文，切回中文时原样输出）
         SetUiContent(NavRecognizeItem(), L"语音识别");
         SetUiContent(NavImeItem(), L"输入法");
@@ -2836,15 +3403,35 @@ namespace winrt::CivraWinUI::implementation
         SetUiContent(ImeHotkeyResetButton(), L"恢复默认");
         SetUiText(ImeHotkeyHint(), L"点击快捷键按钮后按下新的组合键（需包含 Ctrl / Alt / Shift / Win 中的至少一个），按 Esc 取消。");
         SetUiText(QuickReplyHeader(), L"快捷回复");
-        SetUiText(QuickReplyHint(), L"按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。");
+        SetUiText(QuickReplyHint(), L"按下快捷键（默认 Alt + 1 ~ Alt + 5）可直接输入对应的快捷回复内容。点击快捷键按钮可修改组合键，在文本框中修改回复内容。点击“+”可添加快捷回复（默认 Alt + 6 ~ Alt + 9、Alt + 0，最多 5 条）。");
         SetUiContent(QuickReplyResetButton(), L"恢复默认");
-        for (int i = 0; i < kImeQuickReplyCount; ++i)
+        for (int i = 0; i < kImeQuickReplyMaxCount; ++i)
         {
             if (auto box = QuickReplyTextBoxAt(i))
                 box.PlaceholderText(hstring(i18n::Tr(L"快捷回复内容")));
         }
         SetUiText(ImeUsageHeader(), L"使用方法");
-        SetUiText(ImeUsageHint(), L"1. 按住快捷键并说话进行语音识别，识别内容会实时显示在输入法选择框中。\\n2. 松开快捷键结束录音并等待识别完成。\\n3. 识别完成后按 Enter 或点击选择框中的文字，即可输入到当前光标位置；按 Esc 取消。\\n本功能仅作为当前输入的侧载扩展，不会注册到 Windows 输入法列表。");
+        if (ImeUsageHint())
+        {
+            // 词条里用字面量 \n 分隔行（中文模式没有词典，Tr 会原样返回键名），显示前还原成真实换行
+            const std::wstring raw = i18n::Tr(
+                L"1. 按住快捷键并说话进行语音识别，识别内容会实时显示在输入法选择框中。\\n2. 松开快捷键结束录音并等待识别完成。\\n3. 识别完成后按 Enter 或点击选择框中的文字，即可输入到当前光标位置；按 Esc 取消。\\n本功能仅作为当前输入的侧载扩展，不会注册到 Windows 输入法列表。");
+            std::wstring display;
+            display.reserve(raw.size());
+            for (size_t i = 0; i < raw.size(); ++i)
+            {
+                if (raw[i] == L'\\' && i + 1 < raw.size() && raw[i + 1] == L'n')
+                {
+                    display.push_back(L'\n');
+                    ++i;
+                }
+                else
+                {
+                    display.push_back(raw[i]);
+                }
+            }
+            ImeUsageHint().Text(hstring(display));
+        }
         if (ImeEnableToggle())
         {
             ImeEnableToggle().OnContent(box_value(hstring(i18n::Tr(L"启用"))));
@@ -2903,6 +3490,8 @@ namespace winrt::CivraWinUI::implementation
                    { L"低（更适合嘈杂环境）", L"标准（默认）", L"高（更易捕捉小声说话）" });
         SetUiItems(UiLangCombo(), { L"中文", L"English" });
 
+        initialized_ = wasInit;
+
         // 2) 代码重建的列表项
         RelocalizeLists();
 
@@ -2927,9 +3516,15 @@ namespace winrt::CivraWinUI::implementation
         RefreshLanguageCombo();
         RefreshGpuDevices();
         RefreshMicDevices();
-        micDevice_ = micSaved;       // RefreshMicDevices 会按系统默认设备重选，恢复用户选择
-        if (MicCombo() && micSaved >= 0 && micSaved < (int)MicCombo().Items().Size())
+        // RefreshMicDevices 会按系统默认设备重选，这里恢复用户选择；
+        // 设备列表可能已变化，索引越界时保留刷新后的有效选择。
+        if (MicCombo() && micSaved >= 0 &&
+            micSaved < (int)micDevices_.size() &&
+            micSaved < (int)MicCombo().Items().Size())
+        {
+            micDevice_ = micSaved;
             MicCombo().SelectedIndex(micSaved);
+        }
         initialized_ = wasInit;
     }
 

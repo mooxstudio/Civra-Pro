@@ -98,7 +98,6 @@ std::string WideToUtf8(const std::wstring& s) {
 // 需要排查时用 DebugView 等工具查看（设置 CIVRA_LLAMA_LOG=1 可看到完整日志）。
 void LlamaLogBridge(enum ggml_log_level level, const char* text, void* /*user*/) {
     (void)level;
-    (void)text;
     OutputDebugStringA(text);
 }
 
@@ -272,7 +271,7 @@ bool IsUsableGpuDevice(ggml_backend_dev_t dev) {
     // 让 ggml 自己决定设备能不能用，而不是凭一次探测失败把设备藏起来。
     if (!probe.driverLoaded || probe.initResult != kCuSuccess) return true;
     const int idx = BackendIndexOfDevice(dev);
-    if (idx < 0 || idx >= probe.deviceCount) return true;
+    if (idx >= probe.deviceCount) return true;
     const int major = probe.devMajor[idx];
     const int minor = probe.devMinor[idx];
     if (major == 0 && minor == 0) return true;
@@ -541,10 +540,8 @@ struct ModelLayout {
     int nVocab = 151936;            // 决定 logits 缓冲（计算图显存大头）
     std::vector<size_t> layerBytes;  // blk.N.* 权重之和
     size_t fixedBytes = 0;           // token_embd / output / norm 等非层权重
-    size_t audioBytes = 0;           // 内嵌音频编码器权重
     size_t tensorBytes = 0;
     size_t fileBytes = 0;
-    bool embeddedAudio = false;
 };
 
 uint32_t MetaU32(gguf_context* g, const char* key, uint32_t fallback) {
@@ -594,10 +591,8 @@ ModelLayout ReadModelLayout(const std::wstring& path) {
             } else {
                 l.fixedBytes += bytes;
             }
-        } else if (strncmp(name, "audio.", 6) == 0 || strncmp(name, "a.", 2) == 0) {
-            l.audioBytes += bytes;
-            l.embeddedAudio = true;
-        } else {
+        } else if (strncmp(name, "audio.", 6) != 0 && strncmp(name, "a.", 2) != 0) {
+            // 内嵌音频编码器权重不计入解码器显存预算
             l.fixedBytes += bytes;
         }
     }
@@ -869,6 +864,13 @@ std::string TrimAscii(const std::string& s) {
     return s.substr(b, e - b);
 }
 
+std::wstring TrimWide(const std::wstring& s) {
+    size_t b = 0, e = s.size();
+    while (b < e && (s[b] == L' ' || s[b] == L'\t' || s[b] == L'\r' || s[b] == L'\n')) ++b;
+    while (e > b && (s[e - 1] == L' ' || s[e - 1] == L'\t' || s[e - 1] == L'\r' || s[e - 1] == L'\n')) --e;
+    return s.substr(b, e - b);
+}
+
 void EraseAll(std::string* s, const std::string& token) {
     if (token.empty()) return;
     for (size_t pos = s->find(token); pos != std::string::npos; pos = s->find(token, pos)) {
@@ -976,6 +978,12 @@ struct AsrEngine::Impl {
     uint32_t nBatch = 1024;   // mtmd_helper_eval_chunks 的批大小，与 n_ubatch 同步
     SileroVad vad;
     bool has_vad = false;
+
+    ~Impl() {
+        if (mctx) mtmd_free(mctx);
+        if (ctx) llama_free(ctx);
+        if (model) llama_model_free(model);
+    }
 };
 
 std::vector<GpuDeviceInfo> EngineListGpuDevices() {
@@ -1016,11 +1024,6 @@ std::vector<GpuDeviceInfo> EngineListGpuDevicesByBackend(GpuBackend backend) {
         if (d.backend == backend) out.push_back(d);
     }
     return out;
-}
-
-bool EngineGpuBackendAvailable(GpuBackend backend) {
-    if (backend == GpuBackend::None) return false;
-    return !EngineListGpuDevicesByBackend(backend).empty();
 }
 
 int EngineFindGpuDevice(GpuBackend backend, int backendIndex) {
@@ -1147,14 +1150,6 @@ bool AsrEngine::Load(const EngineConfig& cfg, std::wstring* err) {
     const std::string modelPath = WideToUtf8(cfg.modelPath);
     const std::string mmprojPath = WideToUtf8(mmproj);
 
-    auto DestroyImpl = [](Impl* m) {
-        if (!m) return;
-        if (m->mctx) mtmd_free(m->mctx);
-        if (m->ctx) llama_free(m->ctx);
-        if (m->model) llama_model_free(m->model);
-        delete m;
-    };
-
     std::wstring failStage;
     auto TryLoad = [&](const VramPlan& p) -> Impl* {
         Impl* m = new Impl();
@@ -1172,7 +1167,7 @@ bool AsrEngine::Load(const EngineConfig& cfg, std::wstring* err) {
         m->model = llama_model_load_from_file(modelPath.c_str(), mp);
         if (!m->model) {
             failStage = L"解码器";
-            DestroyImpl(m);
+            delete m;
             return nullptr;
         }
 
@@ -1187,7 +1182,7 @@ bool AsrEngine::Load(const EngineConfig& cfg, std::wstring* err) {
         m->ctx = llama_init_from_model(m->model, cp);
         if (!m->ctx) {
             failStage = L"推理上下文";
-            DestroyImpl(m);
+            delete m;
             return nullptr;
         }
 
@@ -1200,7 +1195,7 @@ bool AsrEngine::Load(const EngineConfig& cfg, std::wstring* err) {
         m->mctx = mtmd_init_from_file(mmprojPath.c_str(), m->model, mtp);
         if (!m->mctx) {
             failStage = L"音频编码器";
-            DestroyImpl(m);
+            delete m;
             return nullptr;
         }
 
@@ -1267,10 +1262,6 @@ bool AsrEngine::Load(const EngineConfig& cfg, std::wstring* err) {
 void AsrEngine::Unload() {
     Impl* im = impl_;
     impl_ = nullptr;
-    if (!im) return;
-    if (im->mctx) mtmd_free(im->mctx);
-    if (im->ctx) llama_free(im->ctx);
-    if (im->model) llama_model_free(im->model);
     delete im;
 }
 
@@ -1401,11 +1392,9 @@ std::wstring AsrEngine::Transcribe(const float* pcm, size_t n, std::wstring* err
             const llama_token id = llama_sampler_sample(smpl, im->ctx, -1);
             if (llama_vocab_is_eog(vocab, id)) break;
 
-            if (probCnt < kMaxTokens) {
-                const float p = SoftmaxProb(llama_get_logits_ith(im->ctx, -1), n_vocab, id);
-                probSum += (double)p;
-                ++probCnt;
-            }
+            const float p = SoftmaxProb(llama_get_logits_ith(im->ctx, -1), n_vocab, id);
+            probSum += (double)p;
+            ++probCnt;
 
             char piece[256] = {};
             const int plen = llama_token_to_piece(vocab, id, piece, (int)sizeof(piece), 0, true);
@@ -1414,11 +1403,7 @@ std::wstring AsrEngine::Transcribe(const float* pcm, size_t n, std::wstring* err
             if (onPartial && plen > 0) {
                 const ParsedAsr partial = ParseAsrOutput(DropIncompleteUtf8Tail(raw));
                 if (!partial.noSpeech) {
-                    std::wstring w = Utf8ToWide(partial.text);
-                    size_t b = 0, e = w.size();
-                    while (b < e && (w[b] == L' ' || w[b] == L'\t' || w[b] == L'\r' || w[b] == L'\n')) ++b;
-                    while (e > b && (w[e - 1] == L' ' || w[e - 1] == L'\t' || w[e - 1] == L'\r' || w[e - 1] == L'\n')) --e;
-                    w = w.substr(b, e - b);
+                    std::wstring w = TrimWide(Utf8ToWide(partial.text));
                     if (!w.empty() && w != lastPartial) {
                         lastPartial = w;
                         onPartial(w);
@@ -1446,10 +1431,7 @@ std::wstring AsrEngine::Transcribe(const float* pcm, size_t n, std::wstring* err
         return std::wstring();
 
     // 去掉首尾空白
-    size_t b = 0, e = text.size();
-    while (b < e && (text[b] == L' ' || text[b] == L'\t' || text[b] == L'\r' || text[b] == L'\n')) ++b;
-    while (e > b && (text[e - 1] == L' ' || text[e - 1] == L'\t' || text[e - 1] == L'\r' || text[e - 1] == L'\n')) --e;
-    return text.substr(b, e - b);
+    return TrimWide(text);
 }
 
 bool AsrEngine::DecodeToPcm16k(const std::wstring& input, std::vector<float>* pcm, std::wstring* err) {

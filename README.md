@@ -6,6 +6,7 @@
 - **显存自适应**：按当前设备空闲显存逐层决定权重放显存还是内存，4GB 显卡可加载 1.7B 级模型
 - **后台模型留存**：检测到游戏/全屏高负载或内存/显存紧张时自动释放模型与显存，空闲时自动回载，识别请求到来时按需无感恢复
 - **完全离线**：识别在本机完成；界面支持简体中文 / English 即时切换
+- **软件内更新**：通过 GitHub Releases 检查最新版本并显示发行说明，可在软件内直接下载更新包、自动解压并启动安装程序
 - **完整安装包**：自带 VC++ 运行库、Windows App SDK 运行时与 CUDA cuBLAS，图形化安装 / 卸载
 
 ## 目录结构
@@ -87,7 +88,7 @@ scripts\package_installer.bat -NoSign         rem 跳过签名
 scripts\package_installer.bat -TestInstall    rem 静默安装 → 检查 → 静默卸载自检
 ```
 
-一次打包同时输出到 `Release\<版本>-full\`（完整包，含模型）与 `Release\<版本>-update\`（更新包，不含 `.gguf` 模型），每个文件夹内含对应的 `CivraSetup-<版本>-full.exe` / `CivraSetup-<版本>-update.exe`、`payload.dat` 和 `README.txt`。更新包覆盖安装时会自动保留旧版本 `resources\models` 中的模型文件。
+一次打包同时输出到 `Release\<版本>-full\`（完整包，含模型）与 `Release\<版本>-update\`（更新包，不含 `.gguf` 模型），每个文件夹内含对应的 `CivraSetup-<版本>-full.exe` / `CivraSetup-<版本>-update.exe`、`payload.dat` 和 `README.txt`。更新包覆盖安装时会自动保留旧版本 `resources\models` 中的模型文件。安装程序会根据目标目录已安装的版本自动显示操作状态：未安装显示「安装」，已安装旧版本显示「更新」，已安装当前或更新版本显示「重新安装」（完整包与更新包一致）。
 `CivraSetup` 与 `CivraUninstall` 需要管理员权限（用于写入代码签名证书与卸载登记）。
 
 ## 代码签名与敏感文件

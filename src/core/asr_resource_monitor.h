@@ -15,14 +15,10 @@
 // 判定采用「连续多次采样确认 + 迟滞阈值」：避免瞬时波动导致模型反复卸载/重载。
 struct ResourceSample {
     bool valid = false;
-    uint64_t memTotalBytes = 0;
     uint64_t memAvailBytes = 0;
     double memLoadRatio = 0.0;          // (total - avail) / total
 
     bool vramValid = false;
-    uint64_t vramDedicatedBytes = 0;    // 选定独显的专用显存总量
-    uint64_t vramBudgetBytes = 0;       // 系统给本进程的 Local 预算
-    uint64_t vramUsageBytes = 0;        // 本进程当前 Local 占用
     double vramBudgetRatio = 0.0;       // budget / dedicated
     double vramUsageRatio = 0.0;        // usage / budget
 
@@ -74,9 +70,6 @@ public:
     // 采样一次并更新连续计数。内部限制最小采样间隔 1500ms。
     // 返回 true 表示本次确实刷新了样本。
     bool Poll(uint64_t nowMs);
-
-    const ResourceSample& Latest() const;
-    const ModelParkPolicy& Policy() const;
 
     // 当前压力状态（已做连续采样确认）。reason 返回中文原因，用于调试日志。
     bool ShouldPark(std::wstring* reason) const;

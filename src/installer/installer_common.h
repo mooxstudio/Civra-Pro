@@ -43,9 +43,6 @@ inline const wchar_t* kAutoStartArg = L"--autostart";
 inline const wchar_t* kStartMenuGroup = L"Civra";      // 开始菜单里的分组文件夹名
 inline const wchar_t* kPublisher      = L"Civra";
 
-// 安装到当前用户下：不需要管理员权限，且程序仍然可以在自己目录里写 Result\ 等文件
-inline const wchar_t* kDefaultSubDir = L"Programs\\Civra";
-
 // ---------------------------------------------------------------- payload 格式
 //
 // CivraSetup.exe 旁边放一个 payload.dat，格式极简（无压缩，顺序流）：
@@ -73,6 +70,37 @@ inline bool DirExists(const std::wstring& p)
 {
     DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// 递归删除目录（只读属性也清掉）。返回是否删干净。
+inline bool RemoveTree(const std::wstring& dir)
+{
+    if (!DirExists(dir)) return true;
+
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(Join(dir, L"*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do {
+            const std::wstring name = fd.cFileName;
+            if (name == L"." || name == L"..") continue;
+            const std::wstring full = Join(dir, name);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            {
+                RemoveTree(full);
+            }
+            else
+            {
+                SetFileAttributesW(full.c_str(), FILE_ATTRIBUTE_NORMAL);
+                DeleteFileW(full.c_str());
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+
+    SetFileAttributesW(dir.c_str(), FILE_ATTRIBUTE_NORMAL);
+    RemoveDirectoryW(dir.c_str());
+    return !DirExists(dir);
 }
 
 inline bool RegReadString(HKEY root, const wchar_t* sub, const wchar_t* name, std::wstring* out)
@@ -296,7 +324,180 @@ inline std::wstring ReadInstallLocation(const UserScope& scope)
     return std::wstring();
 }
 
-inline std::wstring VersionNum()     { return APP_VERSION_NUM; }
 inline std::wstring VersionDisplay() { return APP_VERSION_DISPLAY; }
+
+// ---------------------------------------------------------------- 版本比较 / 安装状态
+//
+// 安装程序界面需要区分三种动作：
+//   Install   —— 没有检测到已安装的程序
+//   Update    —— 已安装旧版本（低于当前安装包）
+//   Reinstall —— 已安装当前版本或更新版本
+
+enum class InstallAction
+{
+    Install = 0,
+    Update,
+    Reinstall,
+};
+
+struct AppVersion
+{
+    bool parsed = false;
+    int major = 0;
+    int minor = 0;
+    int patch = 0;
+    // 同一三段数字下：正式版 > RC > Beta > Alpha
+    int stageRank = 3;     // 0=Alpha 1=Beta 2=RC 3=正式版
+    int stageNumber = 0;   // Beta2 中的 2 等
+};
+
+inline AppVersion ParseAppVersion(const std::wstring& text)
+{
+    AppVersion v;
+    size_t i = 0;
+    auto isDigit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
+    while (i < text.size() && (text[i] == L' ' || text[i] == L'\t')) ++i;
+    if (i < text.size() && (text[i] == L'v' || text[i] == L'V')) ++i;
+
+    auto readNumber = [&](int* out) -> bool {
+        if (i >= text.size() || !isDigit(text[i])) return false;
+        int val = 0;
+        while (i < text.size() && isDigit(text[i]))
+        {
+            val = val * 10 + (int)(text[i] - L'0');
+            ++i;
+        }
+        *out = val;
+        return true;
+    };
+
+    if (!readNumber(&v.major)) return v;
+    v.minor = 0;
+    v.patch = 0;
+    if (i < text.size() && text[i] == L'.')
+    {
+        ++i;
+        if (!readNumber(&v.minor)) return v;
+        if (i < text.size() && text[i] == L'.')
+        {
+            ++i;
+            if (readNumber(&v.patch)) {}   // 只有两段时按 0 处理
+        }
+    }
+
+    std::wstring rest = text.substr(i);
+    for (auto& c : rest)
+    {
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    }
+    size_t kwPos = std::wstring::npos;
+    size_t kwLen = 0;
+    if ((kwPos = rest.find(L"alpha")) != std::wstring::npos) { v.stageRank = 0; kwLen = 5; }
+    else if ((kwPos = rest.find(L"beta")) != std::wstring::npos) { v.stageRank = 1; kwLen = 4; }
+    else if ((kwPos = rest.find(L"rc")) != std::wstring::npos) { v.stageRank = 2; kwLen = 2; }
+    else { v.stageRank = 3; }
+
+    if (v.stageRank != 3)
+    {
+        for (size_t p = kwPos + kwLen; p < rest.size(); ++p)
+        {
+            if (isDigit(rest[p]))
+            {
+                int num = 0;
+                while (p < rest.size() && isDigit(rest[p]))
+                {
+                    num = num * 10 + (int)(rest[p] - L'0');
+                    ++p;
+                }
+                v.stageNumber = num;
+                break;
+            }
+        }
+    }
+    v.parsed = true;
+    return v;
+}
+
+inline int CompareAppVersion(const AppVersion& a, const AppVersion& b)
+{
+    if (a.major != b.major) return a.major < b.major ? -1 : 1;
+    if (a.minor != b.minor) return a.minor < b.minor ? -1 : 1;
+    if (a.patch != b.patch) return a.patch < b.patch ? -1 : 1;
+    if (a.stageRank != b.stageRank) return a.stageRank < b.stageRank ? -1 : 1;
+    if (a.stageNumber != b.stageNumber) return a.stageNumber < b.stageNumber ? -1 : 1;
+    return 0;
+}
+
+// 已安装版本相对当前安装包：旧 -> Update，相同或更新 -> Reinstall。
+// 版本号缺失/无法解析时按旧版本覆盖更新处理（避免误报「重新安装」而跳过升级）。
+inline InstallAction ClassifyInstalledVersion(const std::wstring& installedText,
+                                              const std::wstring& packageText)
+{
+    const AppVersion installed = ParseAppVersion(installedText);
+    const AppVersion package = ParseAppVersion(packageText);
+    if (!installed.parsed || !package.parsed) return InstallAction::Update;
+    return CompareAppVersion(installed, package) < 0 ? InstallAction::Update
+                                                     : InstallAction::Reinstall;
+}
+
+// 只把「文件」算作存在（不能拿 DirExists 去判断 exe，DirExists 对文件恒为 false）
+inline bool FileExistsPath(const std::wstring& p)
+{
+    if (p.empty()) return false;
+    const DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+inline bool AppInstalledAt(const std::wstring& dir)
+{
+    if (dir.empty()) return false;
+    return FileExistsPath(Join(dir, kAppExe)) || FileExistsPath(Join(dir, kLegacyAppExe));
+}
+
+inline std::wstring NormalizeInstallDir(std::wstring p)
+{
+    for (auto& c : p)
+    {
+        if (c == L'/') c = L'\\';
+        else if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+    }
+    while (p.size() > 3 && p.back() == L'\\') p.pop_back();
+    return p;
+}
+
+inline bool SameInstallDir(const std::wstring& a, const std::wstring& b)
+{
+    return NormalizeInstallDir(a) == NormalizeInstallDir(b);
+}
+
+struct InstalledState
+{
+    InstallAction action = InstallAction::Install;
+    std::wstring versionText;   // 卸载项里的 DisplayVersion 原文
+};
+
+inline InstalledState DetectInstalledState(const UserScope& scope, const std::wstring& dir)
+{
+    InstalledState st;
+    if (!AppInstalledAt(dir)) return st;
+
+    std::wstring regDir, verText;
+    const bool hasRegDir = ScopeReadString(scope, kUninstallKey, L"InstallLocation", &regDir) &&
+                           !regDir.empty();
+    if (!hasRegDir || SameInstallDir(regDir, dir))
+        ScopeReadString(scope, kUninstallKey, L"DisplayVersion", &verText);
+    st.versionText = verText;
+
+    const AppVersion installed = ParseAppVersion(verText);
+    if (installed.parsed)
+    {
+        st.action = ClassifyInstalledVersion(verText, VersionDisplay());
+    }
+    else
+    {
+        st.action = InstallAction::Update;   // 有程序文件但拿不到版本号：按旧版本升级
+    }
+    return st;
+}
 
 } // namespace civra

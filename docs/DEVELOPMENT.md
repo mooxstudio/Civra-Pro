@@ -66,11 +66,18 @@ scripts/package_installer.bat -TestInstall    # 打完包后静默安装 → 检
 | --- | --- |
 | `Release\<版本>-full\` | 完整安装包目录：`CivraSetup-<版本>-full.exe` + `payload.dat` + `README.txt`，包含 0.6B 模型与 VAD |
 | `Release\<版本>-update\` | 更新包目录：`CivraSetup-<版本>-update.exe` + `payload.dat` + `README.txt`，不含 `.gguf` 模型，仅用于覆盖更新已安装的旧版本 |
-| `CivraSetup-*.exe` | 图形安装程序，同时支持 `/S [/D=路径]` 静默安装；内嵌卸载程序，内嵌代码签名证书；需要管理员权限（会弹 UAC） |
+| `CivraSetup-*.exe` | 图形安装程序，同时支持 `/S [/D=路径]` 静默安装；内嵌卸载程序，内嵌代码签名证书；需要管理员权限（会弹 UAC）；应用内更新启动时额外传入 `/CleanupDir="<程序目录>\update"`，安装成功后清理临时更新目录 |
 | `payload.dat` | 安装数据（与 setup 同目录，缺一不可），`CivraSetup.exe` 解包到安装目录；文件头区分完整包（`CIVRAPAYLOAD0001`）与更新包（`CIVRAPAYLOADU001`） |
 | `README.txt` | 给最终用户的安装/卸载说明（完整包与更新包内容不同） |
 
-更新包安装行为：安装程序检测到更新包文件头后，会优先定位注册表记录的原安装目录，仅清理旧程序文件并保留 `resources\models` 中的模型（含 VAD），再解包新的程序/运行库；若目标目录没有旧版本或缺少模型文件，会提示改用完整安装包。完整包仍按原有逻辑全量覆盖。
+更新包安装行为：安装程序检测到更新包文件头后，会优先定位注册表记录的原安装目录，仅清理旧程序文件并保留 `resources\models` 中的模型（含 VAD），再解包新的程序/运行库；若目标目录没有旧版本或缺少模型文件，会提示改用完整安装包。完整包仍按原有逻辑全量覆盖。安装程序界面会按目标目录的已安装版本显示动作：未安装显示「安装」，已安装旧版本显示「更新」，已安装当前或更新版本显示「重新安装」；完整包与更新包一致。
+
+软件内更新（`src/core/update_check.*` + 主程序「设置 → 检查更新」）：
+
+- 版本来源为 GitHub 最新发行版 API：`https://api.github.com/repos/mooxstudio/Civra-Pro/releases/latest`，解析 `tag_name`、`body`（发行说明）与 `assets` 中的 `*-update.zip`；API 被限流或不可用时自动回退到 `releases.atom` + `releases/expanded_assets/<tag>` 页面，仍可获取版本号、发行说明和更新包地址。
+- 检测到新版本时弹出更新窗口：展示 GitHub 最新发行说明，提供「立即更新」「跳过该版本」「暂不更新」；跳过的版本记录在 `HKCU\Software\civra\recognize_gui\SkippedUpdateVersion`，启动时的自动检查不再提示该版本。已是最新版时手动检查同样显示发行说明并提示已是最新版。
+- 点击「立即更新」后在后台线程下载 `*-update.zip`（可选 SHA-256 校验）到程序目录的 `update\` 临时文件夹，解压到 `update\extracted\`，查找 `CivraSetup-*-update.exe` 并以管理员权限启动，同时传入 `/CleanupDir="<程序目录>\update"`。
+- 更新安装时安装程序保留 `update\` 目录（安装程序自身与 `payload.dat` 正在其中运行），安装成功后由安装程序启动隐藏清理进程删除整个 `update\` 临时目录；新版本启动时也会兜底清理一次残留。
 
 安装效果：
 

@@ -93,10 +93,6 @@ void RebuildFragIndex() {
 
 }  // namespace
 
-Lang Current() { return g_lang; }
-
-void SetCurrent(Lang lang) { g_lang = lang; }
-
 const wchar_t* Code(Lang lang) { return lang == EN_US ? L"en-US" : L"zh-CN"; }
 
 bool FromCode(const std::wstring& code, Lang* out) {

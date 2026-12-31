@@ -1,7 +1,6 @@
 #pragma once
 
 #include <string>
-#include <utility>
 #include <vector>
 
 // 麦克风采集（WASAPI 共享模式），替代原方案中的 pyaudio。

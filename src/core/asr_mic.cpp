@@ -13,6 +13,14 @@ namespace {
 
 const int kTargetRate = 16000;
 
+// 只有 S_OK 表示由本函数初始化，才配对 CoUninitialize；
+// S_FALSE/RPC_E_CHANGED_MODE 都表示线程已初始化，不应再反初始化。
+struct ComInit {
+    bool owned = false;
+    ComInit() { owned = CoInitializeEx(NULL, COINIT_MULTITHREADED) == S_OK; }
+    ~ComInit() { if (owned) CoUninitialize(); }
+};
+
 std::wstring DeviceFriendlyName(IMMDevice* dev) {
     std::wstring name;
     IPropertyStore* store = nullptr;
@@ -33,9 +41,7 @@ std::wstring DeviceFriendlyName(IMMDevice* dev) {
 
 std::vector<MicDevice> MicListDevices() {
     std::vector<MicDevice> out;
-
-    HRESULT hrInit = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    const bool owned = (hrInit == S_OK);   // 只有 S_OK 表示由本函数初始化，才配对 CoUninitialize；S_FALSE/RPC_E_CHANGED_MODE 都表示线程已初始化，不应再反初始化
+    ComInit com;
 
     IMMDeviceEnumerator* en = nullptr;
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
@@ -58,13 +64,11 @@ std::vector<MicDevice> MicListDevices() {
         en->Release();
     }
 
-    if (owned) CoUninitialize();
     return out;
 }
 
 int MicDefaultDeviceIndex() {
-    HRESULT hrInit = CoInitializeEx(NULL, COINIT_MULTITHREADED);
-    const bool owned = (hrInit == S_OK);   // 只有 S_OK 表示由本函数初始化，才配对 CoUninitialize；S_FALSE/RPC_E_CHANGED_MODE 都表示线程已初始化，不应再反初始化
+    ComInit com;
 
     int result = -1;
     IMMDeviceEnumerator* en = nullptr;
@@ -96,7 +100,6 @@ int MicDefaultDeviceIndex() {
         if (def) def->Release();
         en->Release();
     }
-    if (owned) CoUninitialize();
     return result;
 }
 
