@@ -128,7 +128,7 @@ scripts\package_installer.bat -TestInstall    rem 静默安装 → 检查 → �
 
 ## 赞助支持
 
-如果 Civra Pro 对你有帮助，欢迎通过 [爱发电](https://afdian.com/a/mooxstudio) 赞助支持本项目的持续开发。赞助完全自愿，不影响软件功能与使用。
+如果 Civra Pro 对你有帮助，欢迎通过 [爱发电](https://afdian.com/a/mooxstudio) 赞助MooxStudio支持本项目的持续开发。赞助完全自愿，不影响软件功能与使用。
 
 ## 许可证
 
